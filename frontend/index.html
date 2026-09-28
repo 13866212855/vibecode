@@ -1,0 +1,1113 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vibe Coding 氛围编程工作台 - 高中社团专属</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Vue 3 CDN -->
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <!-- Lucide Icons CDN -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#f0fdf4',
+              100: '#dcfce7',
+              500: '#10b981',
+              600: '#059669',
+              700: '#047857',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* Custom scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(156, 163, 175, 0.4);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(107, 114, 128, 0.6);
+    }
+    .chat-bubble-user {
+      border-bottom-right-radius: 4px;
+    }
+    .chat-bubble-assistant {
+      border-bottom-left-radius: 4px;
+    }
+    /* Typing cursor animation */
+    .typing-cursor::after {
+      content: '▋';
+      display: inline-block;
+      vertical-align: baseline;
+      animation: blink 1s infinite;
+      color: #10b981;
+      margin-left: 2px;
+    }
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0; }
+    }
+  </style>
+</head>
+<body class="h-full bg-slate-900 text-slate-100 font-sans antialiased select-none overflow-hidden">
+  <div id="app" class="h-full flex flex-col">
+    <!-- Header -->
+    <header class="h-14 bg-slate-950 border-b border-slate-800 px-4 flex items-center justify-between shrink-0 z-10">
+      <div class="flex items-center space-x-3">
+        <div class="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-lg shadow-sm">
+          ⚡
+        </div>
+        <div>
+          <div class="flex items-center space-x-2">
+            <h1 class="text-sm font-semibold text-white tracking-wide">Vibe Coding 氛围编程</h1>
+            <span class="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
+              {{ modelInfo.model_name || 'glm-4-flash' }}
+            </span>
+          </div>
+          <p class="text-[11px] text-slate-400 hidden sm:block">自然语言驱动 · 即时生成并运行单文件 HTML 应用</p>
+        </div>
+      </div>
+
+      <!-- Center Mobile Tab Switcher -->
+      <div class="flex md:hidden bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-xs">
+        <button
+          @click="activeMobileTab = 'chat'"
+          :class="activeMobileTab === 'chat' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'"
+          class="px-3 py-1.5 rounded-md font-medium transition-colors flex items-center space-x-1"
+        >
+          <span>💬 对话</span>
+        </button>
+        <button
+          @click="activeMobileTab = 'preview'"
+          :class="activeMobileTab === 'preview' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'"
+          class="px-3 py-1.5 rounded-md font-medium transition-colors flex items-center space-x-1"
+        >
+          <span>⚡ 预览</span>
+          <span v-if="hasExtractedCode" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        </button>
+      </div>
+
+      <!-- Right Actions -->
+      <div class="flex items-center space-x-2">
+        <button
+          v-if="hasExtractedCode"
+          @click="exportHtml"
+          class="hidden sm:inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition"
+          title="将当前应用另存为独立单文件 HTML"
+        >
+          <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+          </svg>
+          <span>导出单文件</span>
+        </button>
+
+        <button
+          @click="newProject"
+          class="inline-flex items-center space-x-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 rounded-lg border border-slate-800 transition"
+          title="清空历史记录并开启新项目"
+        >
+          <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+          </svg>
+          <span class="hidden sm:inline">新建项目</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 flex overflow-hidden relative">
+      <!-- Left: Chat Dialogue Column -->
+      <section
+        :class="activeMobileTab === 'chat' ? 'flex' : 'hidden md:flex'"
+        class="w-full md:w-[460px] lg:w-[500px] xl:w-[540px] flex-col border-r border-slate-800 bg-slate-950 shrink-0 h-full select-text"
+      >
+        <!-- Inspiration Prompt Chips -->
+        <div v-if="messages.length === 0" class="p-4 border-b border-slate-800/80 bg-slate-900/40">
+          <div class="text-xs font-semibold text-slate-300 mb-2 flex items-center justify-between">
+            <span>✨ 灵感推荐（点击快速体验）</span>
+            <span class="text-[10px] text-slate-500 font-normal">支持手机与电脑即时把玩</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              v-for="preset in presets"
+              :key="preset.title"
+              @click="usePreset(preset.prompt)"
+              class="text-left p-2 rounded-lg bg-slate-800/50 hover:bg-slate-800 border border-slate-700/50 hover:border-emerald-500/30 transition text-xs group"
+            >
+              <div class="font-medium text-slate-200 group-hover:text-emerald-300 flex items-center space-x-1">
+                <span>{{ preset.icon }}</span>
+                <span>{{ preset.title }}</span>
+              </div>
+              <div class="text-[11px] text-slate-400 mt-0.5 line-clamp-1">{{ preset.desc }}</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Messages Container -->
+        <div ref="chatContainer" class="flex-1 overflow-y-auto p-4 space-y-4">
+          <!-- Empty State -->
+          <div v-if="messages.length === 0" class="h-full flex flex-col items-center justify-center text-center p-6 text-slate-400 space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-2xl text-emerald-400">
+              💡
+            </div>
+            <div>
+              <h3 class="text-sm font-semibold text-slate-200">欢迎来到氛围编程工作台</h3>
+              <p class="text-xs text-slate-400 mt-1 max-w-xs leading-relaxed">
+                无需繁琐配环境，在下方输入你想要的小游戏、工具或动画，AI 将实时生成单文件 HTML 并在右侧直接运行。
+              </p>
+            </div>
+          </div>
+
+          <!-- Message Bubbles -->
+          <div
+            v-for="(msg, index) in messages"
+            :key="index"
+            :class="msg.role === 'user' ? 'items-end' : 'items-start'"
+            class="flex flex-col space-y-1"
+          >
+            <div class="flex items-center space-x-1.5 text-[11px] text-slate-500 px-1">
+              <span v-if="msg.role === 'user'">👤 我的需求</span>
+              <span v-else class="text-emerald-400 flex items-center space-x-1">
+                <span>⚡ 氛围导师</span>
+                <span v-if="msg.isStreaming" class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+              </span>
+            </div>
+
+            <!-- User Bubble -->
+            <div
+              v-if="msg.role === 'user'"
+              class="chat-bubble-user bg-emerald-600 text-white px-4 py-2.5 rounded-2xl max-w-[88%] text-sm shadow-sm whitespace-pre-wrap break-words"
+            >
+              {{ msg.content }}
+            </div>
+
+            <!-- Assistant Bubble -->
+            <div
+              v-else
+              class="chat-bubble-assistant bg-slate-900 border border-slate-800 text-slate-200 px-4 py-3 rounded-2xl max-w-[95%] text-xs sm:text-sm shadow-sm space-y-2"
+            >
+              <!-- Text Explanation -->
+              <div
+                class="leading-relaxed whitespace-pre-wrap break-words"
+                :class="{ 'typing-cursor': msg.isStreaming }"
+              >
+                {{ getDisplayNote(msg.content) }}
+              </div>
+
+              <!-- Code Extraction Status Pill -->
+              <div v-if="hasHtmlCode(msg.content)" class="pt-2 border-t border-slate-800 flex items-center justify-between">
+                <div class="flex items-center space-x-1.5 text-xs text-emerald-400 font-mono">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/>
+                  </svg>
+                  <span>已提取 HTML 单文件应用</span>
+                </div>
+                <div class="flex items-center space-x-2">
+                  <button
+                    @click="applyCodeToPreview(extractHtml(msg.content))"
+                    class="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-1 rounded border border-slate-700 transition"
+                  >
+                    重新载入预览
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Input Area -->
+        <div class="bg-slate-950 border-t border-slate-800">
+          <!-- Quick Optimization Pills -->
+          <div v-if="hasExtractedCode && !isGenerating" class="px-3 pt-2 pb-1 flex items-center space-x-1.5 overflow-x-auto no-scrollbar border-b border-slate-900 bg-slate-950/90">
+            <span class="text-[11px] text-slate-500 shrink-0 flex items-center space-x-1 mr-1">
+              <span>⚡ 快捷指令:</span>
+            </span>
+            <button
+              v-for="(pill, idx) in quickPills"
+              :key="idx"
+              type="button"
+              @click="handleQuickPrompt(pill.prompt)"
+              class="shrink-0 text-[11px] px-2.5 py-1 rounded-full bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-emerald-300 border border-slate-800 hover:border-emerald-500/40 transition whitespace-nowrap"
+            >
+              {{ pill.label }}
+            </button>
+          </div>
+
+          <form @submit.prevent="sendMessage" class="p-3 relative">
+            <textarea
+              ref="inputArea"
+              v-model="userInput"
+              @keydown.enter.exact.prevent="sendMessage"
+              :disabled="isGenerating"
+              rows="3"
+              placeholder="描述你的想法，如：制作一个复古打砖块小游戏，或者'把球速加快一点'..."
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition resize-none disabled:opacity-60 disabled:cursor-not-allowed"
+            ></textarea>
+
+            <div class="flex items-center justify-between mt-2 px-1">
+              <span class="text-[11px] text-slate-500 hidden sm:inline">
+                Enter 发送 · Shift + Enter 换行
+              </span>
+              <span class="text-[11px] text-slate-500 sm:hidden">
+                支持自然语言多轮微调
+              </span>
+
+              <div class="flex items-center space-x-2">
+                <button
+                  v-if="isGenerating"
+                  type="button"
+                  @click="stopGeneration"
+                  class="px-3 py-1.5 bg-rose-600/80 hover:bg-rose-600 text-white rounded-lg text-xs font-medium transition flex items-center space-x-1"
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <rect x="6" y="6" width="12" height="12" rx="2" stroke-width="2"/>
+                  </svg>
+                  <span>停止生成</span>
+                </button>
+
+                <button
+                  v-else
+                  type="submit"
+                  :disabled="!userInput.trim()"
+                  class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg text-xs font-semibold shadow transition flex items-center space-x-1.5"
+                >
+                  <span>生成应用</span>
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Right: Live Preview Column -->
+      <section
+        :class="activeMobileTab === 'preview' ? 'flex' : 'hidden md:flex'"
+        class="flex-1 flex-col bg-slate-900 h-full overflow-hidden"
+      >
+        <!-- Preview Toolbar -->
+        <div class="h-10 bg-slate-950 border-b border-slate-800 px-3 flex items-center justify-between shrink-0">
+          <div class="flex items-center space-x-2">
+            <span class="inline-flex items-center space-x-1 text-xs text-slate-300 font-medium">
+              <span class="w-2 h-2 rounded-full" :class="sandboxError ? 'bg-rose-500 animate-ping' : hasExtractedCode ? 'bg-emerald-500' : 'bg-slate-600'"></span>
+              <span>实时沙箱 (Sandbox)</span>
+            </span>
+            <span v-if="sandboxError" class="text-[10px] bg-rose-500/10 text-rose-400 border border-rose-500/30 px-1.5 py-0.5 rounded font-mono">
+              异常检测
+            </span>
+            <span v-else-if="lastRenderTime" class="text-[10px] text-slate-500 font-mono hidden sm:inline">
+              更新: {{ lastRenderTime }}
+            </span>
+          </div>
+
+          <!-- Preview Controls -->
+          <div class="flex items-center space-x-1.5">
+            <!-- 🎮 激活按键 -->
+            <button
+              v-if="hasExtractedCode"
+              @click="focusSandbox"
+              class="px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded text-xs transition flex items-center space-x-1"
+              title="点击激活键盘焦点（空格射击、左右键移动）"
+            >
+              <span>🎮 激活按键</span>
+            </button>
+
+            <!-- 💡 画面没动静？排查 -->
+            <button
+              v-if="hasExtractedCode"
+              @click="showTroubleshoot = true"
+              class="px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded text-xs transition flex items-center space-x-1 shadow-sm font-medium"
+              title="如果生成后画面黑屏或按键没反应，点击排查"
+            >
+              <span>💡 画面没动静？</span>
+            </button>
+
+            <button
+              @click="refreshPreview"
+              :disabled="!hasExtractedCode"
+              class="p-1.5 text-slate-400 hover:text-slate-200 disabled:opacity-40 rounded hover:bg-slate-800 transition"
+              title="重新加载沙箱"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+              </svg>
+            </button>
+
+            <button
+              @click="toggleFullscreen"
+              :disabled="!hasExtractedCode"
+              class="p-1.5 text-slate-400 hover:text-slate-200 disabled:opacity-40 rounded hover:bg-slate-800 transition"
+              title="全屏运行"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/>
+              </svg>
+            </button>
+
+            <button
+              @click="exportHtml"
+              :disabled="!hasExtractedCode"
+              class="sm:hidden p-1.5 text-slate-400 hover:text-slate-200 disabled:opacity-40 rounded hover:bg-slate-800 transition"
+              title="导出单文件 HTML"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Sandbox Error Banner -->
+        <div v-if="sandboxError" class="bg-rose-950/90 border-b border-rose-500/40 px-3.5 py-2 flex items-center justify-between text-xs text-rose-200 shrink-0">
+          <div class="flex items-center space-x-2 truncate mr-2">
+            <span class="font-semibold text-rose-300 shrink-0">⚠️ 错误：</span>
+            <span class="truncate font-mono text-[11px] text-rose-100">{{ sandboxError.message }}</span>
+          </div>
+          <div class="flex items-center space-x-2 shrink-0">
+            <button
+              @click="autoFixError"
+              class="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-xs font-semibold shadow transition"
+              title="让 AI 定位并尝试修复报错代码"
+            >
+              ⚡ 修复报错
+            </button>
+            <button
+              @click="safeFallbackRewrite"
+              class="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded text-xs font-bold shadow transition"
+              title="连续报错或画面残缺时，点击彻底抛弃破损代码，让 AI 重新生成一个保证能玩的极简标准版"
+            >
+              🛡️ 保底重写稳定版
+            </button>
+            <button
+              @click="sandboxError = null"
+              class="p-1 text-rose-400 hover:text-rose-200 rounded"
+              title="忽略此报错"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <!-- Sandbox Iframe Container -->
+        <div class="flex-1 relative bg-slate-950 flex items-center justify-center overflow-hidden">
+          <!-- Focus Toast -->
+          <div v-if="showFocusToast" class="absolute top-4 left-1/2 -translate-x-1/2 z-30 bg-emerald-950/90 border border-emerald-500/40 text-emerald-200 text-xs px-3 py-1.5 rounded-xl shadow-xl flex items-center space-x-1.5">
+            <span>🎮 已激活按键！试着按空格键或方向键</span>
+          </div>
+          <!-- Empty Canvas Prompt -->
+          <div v-if="!hasExtractedCode" class="text-center p-6 text-slate-500 space-y-2">
+            <div class="w-16 h-16 mx-auto rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center text-3xl">
+              🎮
+            </div>
+            <p class="text-sm font-medium text-slate-400">等待生成应用代码</p>
+            <p class="text-xs text-slate-600 max-w-xs">
+              在左侧对话框输入想法，AI 生成的 HTML 应用将自动在此处沙箱内热渲染并可实时交互。
+            </p>
+          </div>
+
+          <!-- Safe Sandbox Iframe -->
+          <iframe
+            v-show="hasExtractedCode"
+            ref="previewIframe"
+            id="preview-sandbox"
+            sandbox="allow-scripts allow-modals allow-same-origin"
+            class="w-full h-full border-0 bg-white"
+          ></iframe>
+        </div>
+      </section>
+    </main>
+
+    <!-- Fullscreen Modal -->
+    <div
+      v-if="isFullscreen"
+      class="fixed inset-0 z-50 bg-slate-950 flex flex-col"
+    >
+      <div class="h-10 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+        <span class="text-xs text-slate-300 font-semibold flex items-center space-x-2">
+          <span>⚡ Vibe Coding - 全屏预览模式</span>
+        </span>
+        <button
+          @click="toggleFullscreen"
+          class="px-2.5 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded transition"
+        >
+          退出全屏 (ESC)
+        </button>
+      </div>
+      <div class="flex-1 relative bg-white">
+        <iframe
+          ref="fullscreenIframe"
+          sandbox="allow-scripts allow-modals allow-same-origin"
+          class="w-full h-full border-0"
+        ></iframe>
+      </div>
+    </div>
+
+    <!-- 💡 Troubleshoot Modal -->
+    <div
+      v-if="showTroubleshoot"
+      class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div class="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60 shrink-0">
+          <div class="flex items-center space-x-2">
+            <span class="text-xl">💡</span>
+            <div>
+              <h3 class="text-sm font-bold text-white">为什么画面没有动静或黑屏？</h3>
+              <p class="text-[11px] text-slate-400">社团学生常见原因排查与一键优化</p>
+            </div>
+          </div>
+          <button
+            @click="showTroubleshoot = false"
+            class="p-1 text-slate-400 hover:text-slate-200"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="p-4 space-y-3 overflow-y-auto text-xs text-slate-300">
+          <!-- 核心痛点：经过几次修复代码后，画面还是不正常或残缺 -->
+          <div class="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-rose-300">! 为什么连续修复代码后，画面还是黑屏/残缺或反复报错？</span>
+              <button
+                @click="safeFallbackRewrite(); showTroubleshoot = false"
+                class="px-2 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded text-[11px]"
+              >
+                保底重写稳定版
+              </button>
+            </div>
+            <p class="text-rose-100/90 leading-relaxed">
+              <strong>【原因真相】AI 陷入了“修修补补”的局部死循环：</strong>
+              大模型在尝试微修某一行报错（如 <code>updateGame is not defined</code>）时，容易只写一个空的伪函数，却不小心删减了敌机生成、战机移动和游戏主循环，导致虽然不弹红字了，但画面却原地静止卡死！
+            </p>
+            <div class="space-y-1 text-slate-300">
+              <div>1. <strong>黄金法则（可运行高于一切）</strong>：不要在破损代码上继续微修，点击下方【保底重写稳定版】，让 AI 重新生成一个保证 100% 能玩的标准版！</div>
+              <div>2. <strong>新建项目重启上下文</strong>：点击顶栏【新建项目】，清空积累的历史报错，重新让 AI 生成。</div>
+            </div>
+            <button
+              @click="safeFallbackRewrite(); showTroubleshoot = false"
+              class="w-full text-left p-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-[11px] transition font-bold"
+            >
+              👉 抛弃刚才报错的代码，保底重写一个稳定版（保证可玩）
+            </button>
+          </div>
+
+          <!-- 核心高频：点了“开始游戏”为什么没反应？ -->
+          <div class="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-amber-300">★ 为什么点了画面中央的【开始游戏】没有反应？</span>
+              <button
+                @click="focusSandbox(); showTroubleshoot = false"
+                class="px-2 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded text-[11px]"
+              >
+                立即按键开局
+              </button>
+            </div>
+            <p class="text-amber-100/90 leading-relaxed">
+              <strong>【原因真相】Canvas 画布上的“假按钮”：</strong>
+              大模型是用 2D 画笔把按钮图案画在画布像素上的，有时候模型漏写了鼠标点击监听，但其底层代码在等待你按下<strong>键盘【空格键】(Space) 或 【Enter 回车键】</strong>！
+            </p>
+            <div class="space-y-1 text-slate-300">
+              <div>1. <strong>最快解法</strong>：鼠标在右侧游戏画面点一下，直接按键盘<strong>【空格键】</strong>或<strong>【Enter】</strong>立即开局！</div>
+              <div>2. <strong>一键重构</strong>：点击下方指令，让 AI 改用真实网页按钮或点击任意处开局：</div>
+            </div>
+            <button
+              @click="handleQuickPrompt('刚才画面上的【开始游戏】按钮点击没有反应。请改用真实的 HTML <button> 元素居中覆盖在画布上方（绝对定位 z-index: 20），或者让【点击画面任意位置 / 触屏任意处 / 按空格键】都能直接开始游戏，并确保战机支持鼠标拖拽移动！')"
+              class="w-full text-left p-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-[11px] transition font-medium"
+            >
+              👉 让 AI 改用真实 HTML 按钮 / 点击任意处开局
+            </button>
+          </div>
+
+          <!-- 1. 焦点问题 -->
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-emerald-400">1. 最常见：键盘焦点未激活</span>
+              <button
+                @click="focusSandbox(); showTroubleshoot = false"
+                class="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[11px]"
+              >
+                立即激活键盘
+              </button>
+            </div>
+            <p class="text-slate-400 leading-relaxed">
+              刚刚在对话框打字，光标焦点还在左侧。请在右侧游戏黑框中<strong>点击一下鼠标</strong>，然后试着按空格发射或方向键移动！
+            </p>
+          </div>
+
+          <!-- 2. 鼠标直接拖拽 -->
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+            <span class="font-bold text-purple-400">2. 改为鼠标拖拽/触屏操控（更爽更灵敏）</span>
+            <p class="text-slate-400 leading-relaxed">
+              鼠标滑动直接控制战机移动，支持手机手指拖拽，彻底避免按键焦点问题。
+            </p>
+            <button
+              @click="handleQuickPrompt('请优化操控手感：让战机自动连续发射子弹，鼠标光标在画面内滑动时战机丝滑跟随光标移动，手机触屏支持手指拖拽战机！')"
+              class="w-full text-left p-2 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border border-purple-500/30 text-[11px] transition"
+            >
+              👉 让战机自动开火，鼠标/触屏直接拖拽操控
+            </button>
+          </div>
+        </div>
+
+        <div class="p-3 bg-slate-950/80 border-t border-slate-800 flex justify-end">
+          <button
+            @click="showTroubleshoot = false"
+            class="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs rounded-lg"
+          >
+            知道了
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const { createApp, ref, computed, onMounted, nextTick, watch } = Vue;
+
+    createApp({
+      setup() {
+        const userInput = ref('');
+        const messages = ref([]);
+        const isGenerating = ref(false);
+        const activeMobileTab = ref('chat');
+        const currentHtmlCode = ref('');
+        const lastRenderTime = ref('');
+        const isFullscreen = ref(false);
+        const modelInfo = ref({ model_name: 'glm-4-flash' });
+        const sandboxError = ref(null);
+        const showFocusToast = ref(false);
+        const showTroubleshoot = ref(false);
+
+        const chatContainer = ref(null);
+        const previewIframe = ref(null);
+        const fullscreenIframe = ref(null);
+        let abortController = null;
+
+        const quickPills = [
+          {
+            label: '🛡️ 保证运行·保底重写',
+            prompt: '请抛弃刚才报错的代码，重新输出一个最简单、最稳健、零报错的标准版单文件 HTML。要求：所有函数和变量必须先声明后调用，战机支持鼠标拖拽移动，敌机自动下落，自动射击并有碰撞爆炸，主循环自启动，保证 100% 能跑起来！'
+          },
+          {
+            label: '🎯 修复按钮点不动',
+            prompt: '刚才画面上的【开始游戏】按钮点击没有反应。请改用真实的 HTML <button> 元素居中覆盖在画布上方（绝对定位 z-index: 20），或者让【点击画面任意位置 / 触屏任意处 / 按空格键】都能直接开始游戏，并确保战机支持鼠标拖拽移动！'
+          },
+          {
+            label: '🕹️ 点击任意处开局',
+            prompt: '请优化开局逻辑：在画面中央绘制醒目大字提示，玩家只需用鼠标点击画面任意位置、手机触屏任意处或按下空格键即可立即开局！'
+          },
+          {
+            label: '🚀 自动开火+动态星空',
+            prompt: '请让玩家战机自动连续射击，敌机按波次下落，并绘制深邃流动的动态宇宙星空背景与击碎爆炸粒子特效。'
+          },
+          {
+            label: '🖐️ 鼠标直接拖拽操控',
+            prompt: '请优化操控手感：鼠标在画面内滑动时战机直接跟随光标位置，手机触屏丝滑拖拽跟随，彻底解决键盘无响应问题。'
+          },
+          {
+            label: '💡 解决黑屏/静止',
+            prompt: '请检查并重写代码：确保页面加载后立即自启动主循环并绘制完整的战机和场景，不要留空黑屏；自动聚焦键盘，并常驻显示玩法提示。'
+          }
+        ];
+
+        const presets = [
+          {
+            icon: '🎈',
+            title: '欢乐戳气球',
+            desc: '彩色气球缓缓升起，点击戳破得分',
+            prompt: '制作一个简单单文件 HTML 戳气球小游戏：开局无需等待立即运行，彩色气球自动从屏幕底部缓缓升起，鼠标点击或手指触碰气球戳破得分并播放清脆音效。包含分数统计与重新开始，代码极简稳定，零报错开箱即玩！'
+          },
+          {
+            icon: '🚀',
+            title: '极简战机射击',
+            desc: '战机跟随鼠标滑动，点击打落靶子',
+            prompt: '制作一个极简单文件 HTML 战机射击小游戏：深色星空背景，加载后立即开局运行，战机实时跟随鼠标左右移动，点击画面或按空格发射金色子弹，击碎上方下落的红色方块靶子并加分。代码扁平简单，确保 100% 零报错顺畅运行！'
+          },
+          {
+            icon: '🎨',
+            title: '霓虹流光画板',
+            desc: '鼠标或手指滑动绘制彩虹轨迹',
+            prompt: '制作一个极简炫酷的单文件 HTML 霓虹画板：黑色背景，鼠标拖动或手指触摸时画出发光的彩虹流光渐变线条，右上角有一键清屏按钮。代码短小精炼，保证开箱即用！'
+          },
+          {
+            icon: '🎵',
+            title: '四音符互动琴',
+            desc: '4个彩色琴键，按 1-4 键发声',
+            prompt: '制作一个简单漂亮的单文件 HTML 音符敲击乐器：屏幕居中显示 4 个大号彩色琴键（红黄绿蓝），点击琴键或按键盘 1 2 3 4 键，通过 Web Audio API 发出清脆音调并带弹跳动画。界面居中大气，代码简单零报错！'
+          },
+          {
+            icon: '🏓',
+            title: '弹球反弹接球',
+            desc: '移动底部挡板接球，越弹越快',
+            prompt: '制作一个极简单的单文件 HTML 弹球接球游戏：开箱即动，小球在屏幕内持续弹跳，玩家用鼠标左右滑动移动底部挡板接球，接住一次得 1 分。提供重新开始按钮，代码结构清晰简单，绝对不报错！'
+          },
+          {
+            icon: '🃏',
+            title: '水果翻牌配对',
+            desc: '6张卡片翻转找相同，考验记忆',
+            prompt: '制作一个单文件 HTML 水果卡片配对小游戏：6 张卡片背面朝上，点击翻开卡片，翻出两个相同水果即可消除配对，全部消除后提示通关。纯原生 HTML/CSS/JS 制作，交互简单稳健！'
+          }
+        ];
+
+        const hasExtractedCode = computed(() => {
+          return currentHtmlCode.value.trim().length > 0;
+        });
+
+        // Inject diagnostic probe into generated HTML
+        const injectSandboxProbe = (rawHtml) => {
+          if (!rawHtml) return '';
+          const probe = `
+<script>
+(function() {
+  window.onerror = function(msg, url, line, col, err) {
+    try {
+      window.parent.postMessage({
+        type: 'SANDBOX_ERROR',
+        message: String(msg || 'Runtime Error'),
+        lineno: line,
+        colno: col
+      }, '*');
+    } catch(e) {}
+    return false;
+  };
+
+  function triggerWakeup() {
+    try {
+      var btns = document.querySelectorAll('button, [role="button"], a.btn, div.btn');
+      btns.forEach(function(btn) {
+        var txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+        if (txt.includes('开始') || txt.includes('start') || txt.includes('play')) {
+          btn.click();
+        }
+      });
+    } catch(err) {}
+
+    try {
+      var spaceEvent = new KeyboardEvent('keydown', { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true });
+      var enterEvent = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true });
+      window.dispatchEvent(spaceEvent);
+      document.dispatchEvent(spaceEvent);
+      window.dispatchEvent(enterEvent);
+      document.dispatchEvent(enterEvent);
+      var canvases = document.querySelectorAll('canvas');
+      canvases.forEach(function(cvs) {
+        cvs.focus();
+        cvs.dispatchEvent(spaceEvent);
+        cvs.dispatchEvent(enterEvent);
+      });
+    } catch(err) {}
+
+    try {
+      window.parent.postMessage({ type: 'SANDBOX_FOCUSED' }, '*');
+    } catch(e) {}
+  }
+
+  function setupCanvases() {
+    var canvases = document.querySelectorAll('canvas');
+    canvases.forEach(function(cvs) {
+      if (!cvs.getAttribute('tabindex')) {
+        cvs.setAttribute('tabindex', '0');
+        cvs.style.outline = 'none';
+      }
+      try {
+        if (cvs.width === 300 && cvs.height === 150 && window.innerWidth > 300) {
+          cvs.width = window.innerWidth;
+          cvs.height = window.innerHeight;
+        }
+      } catch(e) {}
+      cvs.addEventListener('click', function() {
+        triggerWakeup();
+      });
+    });
+
+    document.addEventListener('click', triggerWakeup, true);
+    document.addEventListener('touchstart', triggerWakeup, true);
+
+    setTimeout(triggerWakeup, 200);
+    setTimeout(triggerWakeup, 800);
+  }
+
+  window.addEventListener('message', function(ev) {
+    if (ev.data && (ev.data.type === 'TRIGGER_WAKEUP' || ev.data.type === 'VIBE_ACTIVATE_KEYBOARD')) {
+      triggerWakeup();
+    }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupCanvases);
+  } else {
+    setupCanvases();
+  }
+})();
+<\\/script>
+`;
+          if (rawHtml.includes('<head>')) {
+            return rawHtml.replace('<head>', '<head>' + probe);
+          }
+          return probe + rawHtml;
+        };
+
+        // Smart HTML Code Extractor
+        const extractHtml = (text) => {
+          if (!text) return '';
+          const codeBlockRegex = /```html\s*([\s\S]*?)(?:```|$)/i;
+          const match = text.match(codeBlockRegex);
+          if (match && match[1]) {
+            return match[1].trim();
+          }
+
+          const genericBlockRegex = /```[a-z]*\s*([\s\S]*?)(?:```|$)/i;
+          const genMatch = text.match(genericBlockRegex);
+          if (genMatch && (genMatch[1].includes('<!DOCTYPE') || genMatch[1].includes('<html'))) {
+            return genMatch[1].trim();
+          }
+
+          if (text.includes('<!DOCTYPE html>') || (text.includes('<html') && text.includes('</html>'))) {
+            const start = text.indexOf('<!DOCTYPE html>') !== -1 ? text.indexOf('<!DOCTYPE html>') : text.indexOf('<html');
+            const end = text.lastIndexOf('</html>');
+            if (end > start) {
+              return text.substring(start, end + 7);
+            }
+          }
+          return '';
+        };
+
+        const hasHtmlCode = (text) => {
+          return extractHtml(text).length > 20;
+        };
+
+        const getDisplayNote = (text) => {
+          if (!text) return '';
+          return text.replace(/```html[\s\S]*?(?:```|$)/gi, '【代码已生成并在右侧即时沙箱中运行】\n').trim();
+        };
+
+        // Render code into iframe
+        const applyCodeToPreview = (htmlString) => {
+          if (!htmlString) return;
+          currentHtmlCode.value = htmlString;
+          sandboxError.value = null;
+          lastRenderTime.value = new Date().toLocaleTimeString();
+          const probed = injectSandboxProbe(htmlString);
+
+          nextTick(() => {
+            if (previewIframe.value) {
+              previewIframe.value.srcdoc = probed;
+            }
+            if (fullscreenIframe.value) {
+              fullscreenIframe.value.srcdoc = probed;
+            }
+          });
+        };
+
+        const focusSandbox = () => {
+          try {
+            if (previewIframe.value && previewIframe.value.contentWindow) {
+              previewIframe.value.contentWindow.focus();
+              const canvas = previewIframe.value.contentWindow.document.querySelector('canvas');
+              if (canvas) {
+                canvas.setAttribute('tabindex', '0');
+                canvas.focus();
+              }
+            }
+          } catch(e) {}
+          showFocusToast.value = true;
+          setTimeout(() => {
+            showFocusToast.value = false;
+          }, 3000);
+        };
+
+        const handleQuickPrompt = (promptText) => {
+          showTroubleshoot.value = false;
+          userInput.value = promptText;
+          sendMessage();
+        };
+
+        const autoFixError = () => {
+          if (!sandboxError.value) return;
+          const prompt = `刚刚生成的单文件 HTML 应用在浏览器运行时抛出异常：
+"${sandboxError.value.message}"${sandboxError.value.lineno ? `（代码第 ${sandboxError.value.lineno} 行）` : ''}
+
+【极重要防崩溃与完整功能要求】：
+1. 请彻底修复该错误。所有函数和变量必须在使用前完整声明并实现逻辑，绝对严禁只写一个空壳函数或空函数体应付差事！
+2. 重新输出完整的单文件 HTML，必须完整保留并保证运行：玩家实体移动、敌机波次下落、子弹射击、主循环碰撞判定与视觉渲染！
+3. 页面加载后必须 100% 自动启动运行、零报错、画面完整！`;
+          sandboxError.value = null;
+          userInput.value = prompt;
+          sendMessage();
+        };
+
+        const safeFallbackRewrite = () => {
+          const originalMsg = messages.value.find(
+            (m) => m.role === 'user' && !m.content.includes('抛出异常') && !m.content.includes('报错') && !m.content.includes('重构指令')
+          )?.content || '制作经典的星际飞机大战小游戏';
+
+          const shortTopic = originalMsg.length > 150 ? originalMsg.slice(0, 150) + '...' : originalMsg;
+
+          const safePrompt = `【⚠️ 降级保底重构指令：确保 100% 运行，零报错，不黑屏】
+当前任务主题：“${shortTopic}”
+由于刚才修修补补的代码在运行时出现异常或功能残缺，请【完全抛弃刚才的代码】，从零重新生成一个极其稳健、绝无报错的标准版单文件 HTML 应用：
+1. 【零报错第一铁律】：宁可功能精简，绝不能出现任何 JavaScript 运行时错误！所有变量和函数必须在使用前完整声明并实现其逻辑，严禁调用未定义函数，严禁抛出 ReferenceError！
+2. 【满屏视觉与自启动】：页面加载后主循环立即启动绘制，Canvas 自适应全屏居中显示（背景深邃星空，有动态实体），严禁留空黑色画布或局部空白！
+3. 【极简可用操控】：鼠标在画面内滑动直接控制战机跟随移动，支持自动射击与敌机下落碰撞消除。提供醒目的 HTML 开始按钮或点击画面任意处开局。
+请直接输出完整开箱即用的 HTML 代码，确保学生一打开就能直接玩！`;
+
+          sandboxError.value = null;
+          showTroubleshoot.value = false;
+          userInput.value = safePrompt;
+          sendMessage();
+        };
+
+        const scrollToBottom = () => {
+          nextTick(() => {
+            if (chatContainer.value) {
+              chatContainer.value.scrollTop = chatContainer.value.scrollHeight;
+            }
+          });
+        };
+
+        const usePreset = (promptText) => {
+          userInput.value = promptText;
+          sendMessage();
+        };
+
+        const newProject = () => {
+          if (messages.value.length > 0 && !confirm('确认清空当前对话并开启新项目吗？')) {
+            return;
+          }
+          if (abortController) {
+            abortController.abort();
+          }
+          messages.value = [];
+          currentHtmlCode.value = '';
+          lastRenderTime.value = '';
+          if (previewIframe.value) {
+            previewIframe.value.srcdoc = '';
+          }
+        };
+
+        const exportHtml = () => {
+          if (!currentHtmlCode.value) {
+            alert('当前尚无可导出的应用代码');
+            return;
+          }
+          const blob = new Blob([currentHtmlCode.value], { type: 'text/html;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          const timeStr = new Date().toISOString().slice(0, 10);
+          a.href = url;
+          a.download = `vibe-app-${timeStr}.html`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        };
+
+        const refreshPreview = () => {
+          if (currentHtmlCode.value) {
+            applyCodeToPreview(currentHtmlCode.value);
+          }
+        };
+
+        const toggleFullscreen = () => {
+          isFullscreen.value = !isFullscreen.value;
+          if (isFullscreen.value) {
+            nextTick(() => {
+              if (fullscreenIframe.value && currentHtmlCode.value) {
+                fullscreenIframe.value.srcdoc = currentHtmlCode.value;
+              }
+            });
+          }
+        };
+
+        const stopGeneration = () => {
+          if (abortController) {
+            abortController.abort();
+            abortController = null;
+          }
+          isGenerating.value = false;
+        };
+
+        // Send Message with SSE streaming
+        const sendMessage = async () => {
+          const text = userInput.value.trim();
+          if (!text || isGenerating.value) return;
+
+          // Push user message
+          messages.value.push({
+            role: 'user',
+            content: text
+          });
+          userInput.value = '';
+          scrollToBottom();
+
+          // Push placeholder assistant message
+          const assistantMsg = {
+            role: 'assistant',
+            content: '',
+            isStreaming: true
+          };
+          messages.value.push(assistantMsg);
+          isGenerating.value = true;
+          scrollToBottom();
+
+          // Build messages payload for API (includes history for multi-turn modifications)
+          const apiMessages = messages.value
+            .slice(0, -1)
+            .map(m => ({ role: m.role, content: m.content }));
+
+          abortController = new AbortController();
+
+          try {
+            const res = await fetch('/api/chat/stream', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ messages: apiMessages }),
+              signal: abortController.signal
+            });
+
+            if (!res.ok) {
+              const errJson = await res.json().catch(() => ({}));
+              throw new Error(errJson.detail || `HTTP 错误 ${res.status}`);
+            }
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let accumulatedText = '';
+            let buffer = '';
+
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() || ''; // keep remaining partial line
+
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || !trimmed.startsWith('data:')) continue;
+
+                const dataStr = trimmed.replace(/^data:\s*/, '');
+                if (dataStr === '[DONE]') break;
+
+                try {
+                  const parsed = JSON.parse(dataStr);
+                  if (parsed.error) {
+                    accumulatedText += `\n❌ ${parsed.error}`;
+                    assistantMsg.content = accumulatedText;
+                    break;
+                  }
+                  const delta = parsed.choices?.[0]?.delta?.content || '';
+                  accumulatedText += delta;
+                  assistantMsg.content = accumulatedText;
+
+                  // Dynamically extract HTML if present
+                  const candidateCode = extractHtml(accumulatedText);
+                  if (candidateCode && candidateCode.length > 50) {
+                    currentHtmlCode.value = candidateCode;
+                  }
+                  scrollToBottom();
+                } catch (e) {
+                  // non-json raw chunk
+                }
+              }
+            }
+
+            // Final render of extracted code
+            assistantMsg.isStreaming = false;
+            const finalCode = extractHtml(accumulatedText);
+            if (finalCode) {
+              applyCodeToPreview(finalCode);
+              // Auto-switch to preview on mobile when complete
+              if (window.innerWidth < 768) {
+                activeMobileTab.value = 'preview';
+              }
+            }
+
+          } catch (err) {
+            if (err.name !== 'AbortError') {
+              assistantMsg.content += `\n\n⚠️ 请求失败: ${err.message || '网络连接中断'}`;
+            }
+          } finally {
+            assistantMsg.isStreaming = false;
+            isGenerating.value = false;
+            abortController = null;
+            scrollToBottom();
+          }
+        };
+
+        // Fetch public info on load
+        onMounted(async () => {
+          try {
+            const res = await fetch('/api/info');
+            if (res.ok) {
+              const data = await res.json();
+              modelInfo.value = data;
+            }
+          } catch (e) {}
+
+          window.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && isFullscreen.value) {
+              isFullscreen.value = false;
+            }
+          });
+        });
+
+        return {
+          userInput,
+          messages,
+          isGenerating,
+          activeMobileTab,
+          currentHtmlCode,
+          hasExtractedCode,
+          lastRenderTime,
+          isFullscreen,
+          modelInfo,
+          presets,
+          quickPills,
+          sandboxError,
+          showFocusToast,
+          showTroubleshoot,
+          chatContainer,
+          previewIframe,
+          fullscreenIframe,
+          extractHtml,
+          hasHtmlCode,
+          getDisplayNote,
+          applyCodeToPreview,
+          usePreset,
+          newProject,
+          exportHtml,
+          refreshPreview,
+          toggleFullscreen,
+          stopGeneration,
+          sendMessage,
+          focusSandbox,
+          handleQuickPrompt,
+          autoFixError,
+          safeFallbackRewrite
+        };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

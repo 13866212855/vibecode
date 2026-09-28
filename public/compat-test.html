@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>浏览器兼容性自检 - Vibe Coding</title>
+<style>
+  body { font-family: "Microsoft YaHei", "Segoe UI", sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; }
+  .card { max-width: 640px; margin: 0 auto; background: #111a2e; border: 1px solid #1e293b; border-radius: 12px; padding: 20px 24px; }
+  h1 { font-size: 20px; margin: 0 0 6px 0; }
+  p.sub { color: #94a3b8; font-size: 13px; margin: 0 0 18px 0; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+  th, td { text-align: left; padding: 8px 10px; font-size: 14px; border-bottom: 1px solid #1e293b; }
+  th { color: #94a3b8; font-weight: normal; width: 55%; }
+  .ok { color: #34d399; font-weight: bold; }
+  .no { color: #f87171; font-weight: bold; }
+  .verdict { padding: 14px 16px; border-radius: 10px; font-size: 14px; line-height: 1.7; }
+  .verdict.bad { background: #450a0a; border: 1px solid #b91c1c; }
+  .verdict.good { background: #052e16; border: 1px solid #15803d; }
+  code { background: #1e293b; padding: 1px 6px; border-radius: 4px; font-size: 13px; }
+  .ua { font-size: 12px; color: #64748b; word-break: break-all; background: #0b1120; padding: 8px 10px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>浏览器兼容性自检</h1>
+  <p class="sub">本页检测当前浏览器能否渲染现代 CSS。检测在本地完成，不依赖网络。</p>
+
+  <table>
+    <tr><th>oklch() 颜色函数</th><td id="r-oklch">检测中…</td></tr>
+    <tr><th>color-mix() 颜色混合</th><td id="r-mix">检测中…</td></tr>
+    <tr><th>@layer 级联层</th><td id="r-layer">检测中…</td></tr>
+    <tr><th>@property 属性注册</th><td id="r-prop">检测中…</td></tr>
+    <tr><th>:has() 选择器</th><td id="r-has">检测中…</td></tr>
+  </table>
+
+  <div id="verdict" class="verdict good">检测中…</div>
+
+  <p class="sub" style="margin-top:16px">你的浏览器标识（发给老师/开发者即可）：</p>
+  <div class="ua" id="ua"></div>
+</div>
+
+<script>
+(function () {
+  var ua = navigator.userAgent;
+  document.getElementById('ua').innerHTML = String(ua).replace(/</g, '&lt;');
+
+  function supportsDecl(name, val) {
+    try { return CSS.supports(name, val); } catch (e) { return false; }
+  }
+  function supportsAtRule(rule) {
+    var s = document.createElement('style');
+    document.head.appendChild(s);
+    try { s.sheet.insertRule(rule, 0); return true; }
+    catch (e) { return false; }
+    finally { document.head.removeChild(s); }
+  }
+
+  var oklch = supportsDecl('color', 'oklch(50% 0.1 200)');
+  var mix   = supportsDecl('color', 'color-mix(in srgb, red 50%, blue)');
+  var layer = supportsAtRule('@layer _t {}');
+  var prop  = supportsAtRule('@property --_t { syntax: "<length>"; inherits: false; initial-value: 0px; }');
+  var has   = supportsDecl('selector', 'a:has(b)');
+
+  function mark(id, ok) {
+    document.getElementById(id).innerHTML = ok ? '<span class="ok">&#10004; 支持</span>' : '<span class="no">&#10008; 不支持</span>';
+  }
+  mark('r-oklch', oklch); mark('r-mix', mix); mark('r-layer', layer); mark('r-prop', prop); mark('r-has', has);
+
+  var fatal = !oklch || !mix || !layer;
+  var v = document.getElementById('verdict');
+  if (fatal) {
+    v.className = 'verdict bad';
+    v.innerHTML = '<b>&#10088;问题就在这里&#10089;</b> 这台电脑的浏览器内核过旧，无法解析 Tailwind v4 生成的 CSS'
+      + '（缺 oklch / color-mix / @layer），所以平台页面<b>有内容但没有样式</b>。<br>'
+      + '新版平台样式已改用全兼容写法，请回到主页按 <code>Ctrl+F5</code> 强制刷新再试；'
+      + '升级浏览器（Chrome / Edge 111 以上，2023 年版）可彻底解决。';
+  } else {
+    v.className = 'verdict good';
+    v.innerHTML = '<b>&#10004; 浏览器完全支持现代 CSS</b> 样式缺失与浏览器无关。'
+      + '请回到主页按 <code>Ctrl+F5</code> 强制刷新；若仍无样式，请按 F12 打开 Network（网络）面板截图发给开发者。';
+  }
+})();
+</script>
+</body>
+</html>

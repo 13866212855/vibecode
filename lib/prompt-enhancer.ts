@@ -1,0 +1,267 @@
+/**
+ * Prompt Enhancer & Task Decomposer for High School Vibe Coding
+ * 
+ * 作用：将学生的自然语言需求转化为结构清晰、体验饱满、充分利用沙箱预装超能力（免编译音效合成、精确触控坐标、粒子特效）的专业前端代码。
+ * 核心原则：严格尊重学生需求的主体、数量与场景类型，绝不强制添加不相干的消除逻辑或波次敌人，确保物理模拟、动画和游戏永不崩溃、永不留空。
+ */
+
+interface EnhanceOptions {
+  modelName?: string;
+  isMultiTurn?: boolean;
+  previousAssistantMsg?: string;
+}
+
+export function enhanceStudentPrompt(originalPrompt: string, options: EnhanceOptions = {}): string {
+  const prompt = originalPrompt.trim();
+  const modelLabel = options.modelName || 'AI';
+
+  // 如果已经包含特定结构化标记，避免重复包装
+  if (
+    prompt.includes('【任务分解与防错指导】') ||
+    prompt.includes('【代码构建规范与分解步骤】') ||
+    prompt.includes('【极重要防崩溃与完整功能要求】') ||
+    prompt.includes('【⚠️ 降级保底重构指令') ||
+    prompt.includes('【沙箱原生超能力') ||
+    prompt.includes('【多轮迭代修改构建铁律')
+  ) {
+    return prompt;
+  }
+
+  // 1. 错误自愈增强 (Auto-Fix Prompt)
+  if (
+    prompt.includes('抛出异常') ||
+    prompt.includes('TypeError') ||
+    prompt.includes('ReferenceError') ||
+    prompt.includes('SyntaxError') ||
+    prompt.includes('报错') ||
+    prompt.includes('修复该错误')
+  ) {
+    return `${prompt}
+
+【导师诊断与修复指引（严禁空函数应付）】：
+1. 语法与作用域检查：所有函数在使用前必须先声明并实现，绝对不能出现未定义引用或调用错误。
+2. 避免数值异常：所有参与坐标与动画计算的变量必须做好 NaN 防护与除零保护（如 \`Math.hypot(...) || 0.001\`）。
+3. 坐标转换纠偏：在 Canvas 点击事件中，请使用内置的 \`const pos = window.getCanvasCoords(canvas, e);\`，避免因视口偏移导致点击无响应。
+4. 动态音效：如需播放声音，直接使用全局内置的 \`window.playSfx('pop'|'hit'|'coin'|'win'|'gameover')\`，无需手写 AudioContext。
+5. 请重新输出一个完整的、排版考究、功能饱满且零报错的模块化工程代码。`;
+  }
+
+  // 2. 降级保底重构增强 (Fallback Rewrite Prompt)
+  if (prompt.includes('保底重写') || prompt.includes('稳定版') || prompt.includes('保证运行')) {
+    return `${prompt}
+
+【高可靠保底架构指南】：
+1. 目标是 100% 能在浏览器跑起来，零报错，严防页面留空！
+2. 结构清晰，实体永不消失（小球/物体碰撞反弹，持续运动）。
+3. 交互直接：支持鼠标拖拽或按键控制，四壁有刚性碰撞反弹，绝对不会飞出屏幕。
+4. 音效直接调用 \`window.playSfx('hit')\` 或 \`window.playSfx('pop')\`。
+5. 动画循环每帧第一行必须清屏重绘背景：\`ctx.fillStyle = '#090d16'; ctx.fillRect(0, 0, canvas.width, canvas.height);\`，杜绝残影拉丝。
+6. 开箱即动，加载后主循环立即运转。`;
+  }
+
+  // 3. 物理模拟、动画演示与碰撞检测 (Physics & Animation Intent - 最高优先级匹配)
+  const isPhysicsOrAnimation =
+    prompt.includes('小球') ||
+    prompt.includes('碰撞') ||
+    prompt.includes('弹性') ||
+    prompt.includes('物理') ||
+    prompt.includes('重力') ||
+    prompt.includes('模拟') ||
+    prompt.includes('双摆') ||
+    prompt.includes('单摆') ||
+    prompt.includes('摆锤') ||
+    prompt.includes('运动') ||
+    prompt.includes('轨迹') ||
+    prompt.includes('动画') ||
+    prompt.includes('粒子') ||
+    prompt.includes('弹球') ||
+    prompt.includes('弹射') ||
+    prompt.includes('反弹');
+
+  const isSpecificTwoBalls =
+    prompt.includes('两小球') ||
+    prompt.includes('两个小球') ||
+    prompt.includes('2个小球') ||
+    prompt.includes('双球');
+
+  if (isPhysicsOrAnimation) {
+    const quantityInstruction = isSpecificTwoBalls
+      ? `【实体数量严格保真铁律】：学生明确要求“两个小球”，整张画布中【必须且只能有正好 2 个小球】（例如：小球 A 为璀璨荧光蓝 #38bdf8，小球 B 为暖阳耀金 #fbbf24，赋予立体径向高光渐变与微妙外发光）。严禁擅自生成多个小球或无休止生成！`
+      : `【实体数量与形态】：严格根据学生要求生成实体，保持造型圆润、富有光泽与高对比度。`;
+
+    return `学生编程任务需求：“${prompt}”
+
+【${modelLabel} 物理动画与高保真交互构建指南（100% 运行、零报错、开箱即动）】：
+你正在指导高中生进行“氛围编程（Vibe Coding）”。请将上述物理动画需求实现为一个高品质、极度稳健、交互流畅的单文件 Web 工程应用。
+沙箱已预装关键音效引擎，请严格执行以下物理学与工程规范：
+
+1. ${quantityInstruction}
+
+2. 【物理碰撞闭环与永不留空铁律（严禁小球消失导致黑屏/空屏）】：
+   - 【物体永不销毁】：这属于物理模拟/动画演示，两小球相撞是【弹性碰撞反弹】，【绝对不能把小球从数组中删除或销毁】！两球必须在画布与四壁之间持续运动反弹，永远保持画面生动！
+   - 【弹性碰撞与动量守恒标准公式】：
+     * 距离检测：const dx = b2.x - b1.x; const dy = b2.y - b1.y; const dist = Math.hypot(dx, dy) || 0.001;
+     * 碰撞时：if (dist < b1.r + b2.r) {
+         // A. 深度防重合纠偏（防止两球黏连陷在一起）
+         const overlap = 0.5 * (b1.r + b2.r - dist);
+         const nx = dx / dist; const ny = dy / dist;
+         b1.x -= nx * overlap; b1.y -= ny * overlap;
+         b2.x += nx * overlap; b2.y += ny * overlap;
+         // B. 速度矢量交换（标准 2D 完全弹性碰撞）
+         const kx = b1.vx - b2.vx; const ky = b1.vy - b2.vy;
+         const p = 2 * (nx * kx + ny * ky) / (b1.mass + b2.mass);
+         b1.vx -= p * b2.mass * nx; b1.vy -= p * b2.mass * ny;
+         b2.vx += p * b1.mass * nx; b2.vy += p * b1.mass * ny;
+         // C. 撞击音效与微粒子火花
+         try { window.playSfx && window.playSfx('hit'); } catch(e) {}
+       }
+
+3. 【画布四壁刚性碰撞约束（防小球飞出屏幕）】：
+   在每帧更新中，对小球做四壁边界夹紧（Clamp Bounds）：
+   if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); try { window.playSfx && window.playSfx('pop'); } catch(e){} }
+   if (ball.x + ball.r > canvas.width) { ball.x = canvas.width - ball.r; ball.vx = -Math.abs(ball.vx); try { window.playSfx && window.playSfx('pop'); } catch(e){} }
+   if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); try { window.playSfx && window.playSfx('pop'); } catch(e){} }
+   if (ball.y + ball.r > canvas.height) { ball.y = canvas.height - ball.r; ball.vy = -Math.abs(ball.vy); try { window.playSfx && window.playSfx('pop'); } catch(e){} }
+
+4. 【Canvas 帧刷新与 NaN 数值安全防线】：
+   - 动画循环 requestAnimationFrame 每一帧第一步必须先清空重绘画布背景：
+     ctx.fillStyle = '#090d16'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+   - 检查小球坐标若为 NaN 自动恢复：if (isNaN(ball.x)) ball.x = canvas.width / 2;
+
+5. 【全交互与可控性】：
+   - 页面加载后立即启动动画循环（开箱即动，无需等待用户操作）。
+   - 允许鼠标点击/手指触屏拖拽任意一个小球并松手甩出（更新初速度）。
+   - 顶部悬浮毛玻璃控制面板：提供【Restart 重新开始】按钮，必须绑定到全局函数：
+     window.restart = function() { ...重新随机赋给两球初速度与位置... };
+
+6. 【极重要 - 单一完整 HTML 代码块输出（严禁拆分代码块，严禁冗长草稿）】：
+   - 必须且只能输出一个从 <!DOCTYPE html> 到 </html> 的完整代码块。
+   - 所有样式写在 <style> 内，所有逻辑写在 <script> 内，严禁在代码块外输出大量冗余分析，直接输出标准 \`\`\`html 代码！
+
+请直接输出包含完整动画应用的 HTML 代码。`;
+  }
+
+  // 4. 多轮迭代修改与增量变更检测 (Multi-Turn Iteration / Color / Style Modification)
+  const isModificationIntent =
+    options.isMultiTurn &&
+    (
+      prompt.startsWith('要') ||
+      prompt.includes('改成') ||
+      prompt.includes('换成') ||
+      prompt.includes('变成') ||
+      prompt.includes('颜色') ||
+      prompt.includes('红') ||
+      prompt.includes('蓝') ||
+      prompt.includes('绿') ||
+      prompt.includes('黄') ||
+      prompt.includes('白') ||
+      prompt.includes('黑') ||
+      prompt.includes('变大') ||
+      prompt.includes('变小') ||
+      prompt.includes('加个') ||
+      prompt.includes('添加') ||
+      prompt.includes('修改') ||
+      prompt.includes('调整') ||
+      prompt.includes('加速') ||
+      prompt.includes('减速') ||
+      prompt.includes('不要') ||
+      prompt.length <= 15
+    );
+
+  if (isModificationIntent) {
+    return `学生提出的增量修改需求：“${prompt}”
+
+【${modelLabel} 多轮迭代修改构建铁律（严防代码缺失与页面留空，100% 渲染呈现）】：
+学生正在对上一轮已经运行的前端作品提出修改指令（如：“${prompt}”）。
+请在上一轮代码的基础上进行精准修改，并严格执行以下要求：
+
+1. 【继承前作全部架构与功能】：
+   - 完整保留上一轮代码的所有主体（包括 HTML 画布结构、已有的图形/小球、动画循环、音效、重置按钮等），绝不能丢弃前作逻辑！
+   - 精准响应本次修改点：若学生要求颜色修改（如“要红色”），请将填充/边框颜色修改为鲜艳亮色（如高对比度亮红 #ef4444 或耀眼红 #f43f5e），确保在深色背景下醒目清晰！
+
+2. 【极重要 - 单一完整代码块输出（严禁拆分代码块，严禁局部 diff）】：
+   - 输出中【必须且只能包含一个唯一的完整 HTML 代码块】（从 <!DOCTYPE html> 到 </html>）。
+   - 绝对严禁只输出局部代码片段、CSS 修改补丁或 JS 函数！
+   - 绝对严禁将代码拆分为多个单独的代码块！所有样式必须写在 <style> 内，所有逻辑必须写在 <script> 内，全部整合成一个单一的 HTML 代码块，确保沙箱一次性接收并完整运行！
+
+3. 【开箱即画即见（零空白屏铁律）】：
+   - 在 <script> 顶部必须立即初始化画布真实尺寸与自适应：
+     const canvas = document.getElementById('canvas'); canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+   - 页面加载后，修改后的主体必须立刻在画布中央或指定坐标清晰绘制呈现，动画主循环立即持续运转。
+
+4. 【Restart 按钮必须可用】：
+   - 必须实现全局函数 window.restart = function() { ... }，点击时清空画布并重新开始运行！
+
+请直接输出包含本次修改的完整 HTML 代码。`;
+  }
+
+  // 5. 纯静态绘制/画板涂鸦需求定向增强 (Draw Shape / Canvas Whiteboard Intent - 排除动画物理)
+  const isDrawShapeIntent =
+    prompt.includes('画板') ||
+    prompt.includes('涂鸦') ||
+    prompt.includes('画图') ||
+    prompt.includes('画线') ||
+    prompt.includes('画笔') ||
+    (prompt.startsWith('画') && !prompt.includes('动画')) ||
+    prompt.includes('绘制') ||
+    prompt.includes('画一个');
+
+  if (isDrawShapeIntent) {
+    return `学生编程任务需求：“${prompt}”
+
+【${modelLabel} 极简健壮图形绘制构建铁律（开箱即显，绝不黑屏，Restart必响应）】：
+由于你正在生成基础图形/画板交互应用，请务必生成一个超高可靠性、开箱即显的完整单文件 HTML 应用，严格遵守以下标准：
+
+1. 【开箱即见第一铁律（首屏绝对不能是纯黑屏）】：
+   - 页面加载后，必须【立刻、主动在屏幕正中央绘制出学生要求的图形】！
+   - 严禁默认什么都不画等待用户点击或拖拽才画。
+   - 视觉效果：
+     * 背景为深邃高级宇宙暗色：#090d16
+     * 图形居中绘制并赋予精致的发光光晕或高亮色彩（如荧光蓝 #38bdf8、琥珀金 #fbbf24 或亮红 #ef4444）
+     * 在图形下方或顶部居中绘制一行清晰提示文字（高亮白字 #ffffff）："【已就绪】按住鼠标或触屏可在画布上自由交互 / 点击 Restart 重置"
+
+2. 【Restart 按钮必须 100% 灵敏响应】：
+   - 在 HTML 中包含一个顶部 Restart 按钮，在 JS 中必须把 restart 挂载到全局 window 对象：
+     window.restart = function() { ...重新绘制默认主体... };
+
+3. 【单一完整 HTML 代码块输出】：
+   - 必须且只能输出一个从 <!DOCTYPE html> 到 </html> 的完整代码块，所有样式写在 <style>，所有脚本写在 <script>，零报错！
+
+请直接输出完整代码。`;
+  }
+
+  // 5. 通用需求自动分解引擎 (Task Decomposer)
+  return `学生编程任务需求：“${prompt}”
+
+【${modelLabel} 任务分解与高品质构建指南（确保功能饱满、体验惊艳、100% 零报错开箱即用）】：
+你正在指导高中生进行“氛围编程（Vibe Coding）”，请将上述需求实现为一个视觉美观、交互丝滑、开箱即用的完整 Web 工程应用。
+沙箱已预装关键运行库与超能力，请严格遵循以下架构指导：
+
+步骤一【严格尊重需求主体与数量】：
+- 严禁擅自篡改或过度复杂化学生指定的主题与数量。学生要什么就精准实现什么。
+- 页面加载后【主循环与动画立即自启动运行】，严禁黑屏等待未知按键！
+- 【Canvas 帧刷新第一铁律】：在 requestAnimationFrame 动画循环函数内部，每一帧第一行代码必须清屏重绘背景：
+  \`ctx.fillStyle = '#090d16'; ctx.fillRect(0, 0, canvas.width, canvas.height);\` 或 \`ctx.clearRect(0, 0, canvas.width, canvas.height);\`！
+  严禁漏写清屏！杜绝残影拉丝。
+- Canvas 自适应：\`canvas.width = window.innerWidth; canvas.height = window.innerHeight;\` 并监听 window resize。
+
+步骤二【像素级精准交互（鼠标 + 手机触屏全面支持）】：
+- 画布交互获取坐标必须使用沙箱内置的：\`const pos = window.getCanvasCoords(canvas, e);\`（返回 \`{ x, y }\` 真实物理像素坐标），严禁直接使用 \`e.clientX\` 防止点击偏移！
+- 无论鼠标移动（mousemove）、点击（click/mousedown）还是移动端触摸（touchstart/touchmove），都给予丝滑响应。
+
+步骤三【声色俱全：沙箱原生音效与粒子超能力】：
+- 音效触发：碰撞/打击调用 \`window.playSfx('hit')\`；轻触/消除调用 \`window.playSfx('pop')\`；得分调用 \`window.playSfx('coin')\`；通关或高分调用 \`window.playSfx('win')\` 与 \`window.confetti()\`！
+- 沙箱全局已自动解锁 Web Audio 权限，直接调用即可！
+
+步骤四【稳健的闭环与按钮响应铁律】：
+- 界面上所有的 Restart / 重新开始按钮所调用的函数，必须明确声明为 \`window.restart = function() { ... }\`，确保点击按钮 100% 触发重置开局！
+- 【画布视觉对比度】：Canvas 必须绘制深色或渐变背景（如 #090d16、暗蓝夜空），文本与主体必须高亮显眼，绝不能白底配白字！
+- 所有实体在碰撞时若非射击/消除类游戏，严禁销毁导致屏幕空无一物。
+- 所有函数与变量先声明再调用，严禁调用未定义函数，确保 JavaScript 零报错！
+
+步骤五【多文件工程解耦与 ZIP 导出标准】：
+- 项目将在前台自动分解为现代前端多文件工程（index.html、style.css、game.js、README.md）并打包为 ZIP 供学生下载，请保持 <style> 样式与 <script> 逻辑的清晰解耦！
+
+请直接输出完整可运行的前端代码。`;
+}
+

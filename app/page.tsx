@@ -1,0 +1,2392 @@
+'use client';
+
+import React, { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
+import {
+  Sparkles,
+  Play,
+  RotateCcw,
+  Download,
+  Maximize2,
+  Minimize2,
+  Trash2,
+  Settings,
+  Code2,
+  Send,
+  Square,
+  ChevronRight,
+  Monitor,
+  Smartphone,
+  ExternalLink,
+  Package,
+  Layers,
+  Cpu,
+  CheckCircle2,
+  Gamepad2,
+  HelpCircle,
+  Wrench,
+  AlertTriangle,
+  Bug,
+  Terminal,
+  X,
+  Info,
+  Zap,
+  MousePointerClick,
+  Copy,
+  Check,
+  Sun,
+  Moon,
+  CloudUpload,
+  User,
+  Loader2,
+} from 'lucide-react';
+import UploadProjectModal from '@/components/UploadProjectModal';
+import ProjectGalleryModal, { ProjectItem } from '@/components/ProjectGalleryModal';
+import SourceCodeEditorModal from '@/components/SourceCodeEditorModal';
+import {
+  ProjectFiles,
+  decomposeHtmlToProject,
+  downloadProjectAsZip,
+} from '@/lib/project-bundler';
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string;
+  isStreaming?: boolean;
+}
+
+interface SandboxError {
+  message: string;
+  lineno?: number;
+  colno?: number;
+  stack?: string;
+}
+
+interface ConsoleLogItem {
+  id: string;
+  level: 'log' | 'warn' | 'error';
+  text: string;
+  time: string;
+}
+
+export default function StudentWorkbench() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [activeTab, setActiveTab] = useState<'chat' | 'preview'>('chat');
+  const [currentHtml, setCurrentHtml] = useState<string>('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showSourceCode, setShowSourceCode] = useState(false);
+  const [modelName, setModelName] = useState('glm-4-flash');
+  const [lastUpdated, setLastUpdated] = useState<string>('');
+  const [copySuccess, setCopySuccess] = useState(false);
+
+  // Theme & Skin states (Requirement 1: 首页添加皮肤设置 有亮/暗两种)
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const isDark = theme === 'dark';
+
+  // Project Sharing & Upload states (Requirements 2 & 3)
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [showGalleryModal, setShowGalleryModal] = useState(false);
+  const [galleryInitialTab, setGalleryInitialTab] = useState<'all' | 'my' | 'featured'>('all');
+  const [totalProjectsCount, setTotalProjectsCount] = useState(0);
+
+  // Multi-File Project Structure states
+  const [projectFiles, setProjectFiles] = useState<ProjectFiles>({
+    'index.html': '',
+    'style.css': '',
+    'game.js': '',
+    'README.md': '',
+  });
+  const [isExportingZip, setIsExportingZip] = useState(false);
+
+  // Diagnostic & Troubleshooting states
+  const [sandboxError, setSandboxError] = useState<SandboxError | null>(null);
+  const [consoleLogs, setConsoleLogs] = useState<ConsoleLogItem[]>([]);
+  const [showTroubleshoot, setShowTroubleshoot] = useState(false);
+  const [showConsoleLogs, setShowConsoleLogs] = useState(false);
+  const [showFocusTip, setShowFocusTip] = useState(false);
+  const [focusTipText, setFocusTipText] = useState('');
+
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const fullscreenIframeRef = useRef<HTMLIFrameElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const currentHtmlRef = useRef<string>('');
+
+  // Inject smart runtime capabilities, sound engine, and diagnostic probe into sandbox HTML
+  const injectSandboxProbe = (html: string): string => {
+    if (!html) return '';
+
+    // Non-blocking async Tailwind runtime.
+    // SELF-HOSTED: school/lab networks often cannot reach cdn.tailwindcss.com (Cloudflare),
+    // which made generated apps render without styles on student PCs.
+    // Served from this app's own origin at /vendor/tailwind-play.js; srcdoc iframes
+    // inherit the parent page's base URL, so it resolves correctly whether the
+    // platform is opened via 127.0.0.1, localhost or the LAN IP.
+    const hasTailwind = html.includes('tailwindcss.com') || html.includes('tailwind-play');
+    const externalLibs = `
+${!hasTailwind ? '<script async src="/vendor/tailwind-play.js"></script>' : ''}
+`;
+
+    // Base CSS to prevent white flash and ensure dark aesthetic container
+    const baseStyle = `
+<style id="vibe-sandbox-base-css">
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #090d16;
+    color: #f8fafc;
+  }
+</style>
+`;
+
+    const probeScript = `
+${baseStyle}
+${externalLibs}
+<script>
+(function() {
+  // 1. Error Listener & Animation Loop Guard
+  window.onerror = function(msg, src, lineno, colno, err) {
+    try {
+      window.parent.postMessage({
+        type: 'VIBE_SANDBOX_ERROR',
+        message: String(msg),
+        lineno: lineno,
+        colno: colno,
+        stack: err && err.stack ? String(err.stack) : ''
+      }, '*');
+    } catch(e) {}
+    return false;
+  };
+
+  window.addEventListener('unhandledrejection', function(event) {
+    try {
+      window.parent.postMessage({
+        type: 'VIBE_SANDBOX_ERROR',
+        message: 'Promise异常: ' + (event.reason?.message || event.reason || '未捕获的异步错误'),
+        stack: event.reason && event.reason.stack ? String(event.reason.stack) : ''
+      }, '*');
+    } catch(e) {}
+  });
+
+  // Protect requestAnimationFrame from crashing silently
+  try {
+    var _raf = window.requestAnimationFrame;
+    if (_raf) {
+      window.requestAnimationFrame = function(callback) {
+        return _raf.call(window, function(timestamp) {
+          try {
+            callback(timestamp);
+          } catch(loopErr) {
+            console.error('动画主循环运行异常 (Animation Loop Error):', loopErr);
+            try {
+              window.parent.postMessage({
+                type: 'VIBE_SANDBOX_ERROR',
+                message: '动画主循环异常: ' + (loopErr && loopErr.message ? loopErr.message : String(loopErr)),
+                stack: loopErr && loopErr.stack ? String(loopErr.stack) : ''
+              }, '*');
+            } catch(e) {}
+          }
+        });
+      };
+    }
+  } catch(e) {}
+
+  // Protect 2D Canvas methods from NaN and invalid negative radius to prevent crash
+  try {
+    if (window.CanvasRenderingContext2D) {
+      var _arc = CanvasRenderingContext2D.prototype.arc;
+      CanvasRenderingContext2D.prototype.arc = function(x, y, r, sa, ea, cc) {
+        if (isNaN(x) || isNaN(y) || isNaN(r) || r < 0) return;
+        try {
+          return _arc.apply(this, arguments);
+        } catch(e) {}
+      };
+      var _fillRect = CanvasRenderingContext2D.prototype.fillRect;
+      CanvasRenderingContext2D.prototype.fillRect = function(x, y, w, h) {
+        if (isNaN(x) || isNaN(y) || isNaN(w) || isNaN(h)) return;
+        try {
+          return _fillRect.apply(this, arguments);
+        } catch(e) {}
+      };
+    }
+  } catch(e) {}
+
+  // 2. Console Bridge
+  var _err = console.error;
+  console.error = function() {
+    _err.apply(console, arguments);
+    try {
+      var arr = [];
+      for (var i = 0; i < arguments.length; i++) {
+        var it = arguments[i];
+        arr.push(typeof it === 'object' ? (JSON.stringify(it) || String(it)) : String(it));
+      }
+      window.parent.postMessage({
+        type: 'VIBE_SANDBOX_LOG',
+        level: 'error',
+        text: arr.join(' ')
+      }, '*');
+    } catch(e) {}
+  };
+
+  var _warn = console.warn;
+  console.warn = function() {
+    _warn.apply(console, arguments);
+    try {
+      var arr = [];
+      for (var i = 0; i < arguments.length; i++) {
+        var it = arguments[i];
+        arr.push(typeof it === 'object' ? (JSON.stringify(it) || String(it)) : String(it));
+      }
+      window.parent.postMessage({
+        type: 'VIBE_SANDBOX_LOG',
+        level: 'warn',
+        text: arr.join(' ')
+      }, '*');
+    } catch(e) {}
+  };
+
+  var _log = console.log;
+  console.log = function() {
+    _log.apply(console, arguments);
+    try {
+      var arr = [];
+      for (var i = 0; i < arguments.length; i++) {
+        var it = arguments[i];
+        arr.push(typeof it === 'object' ? (JSON.stringify(it) || String(it)) : String(it));
+      }
+      window.parent.postMessage({
+        type: 'VIBE_SANDBOX_LOG',
+        level: 'log',
+        text: arr.join(' ')
+      }, '*');
+    } catch(e) {}
+  };
+
+  // 3. Superpower: Zero-Latency Web Audio Synthesizer (Auto-unlocked)
+  var audioCtx = null;
+  function getAudioContext() {
+    try {
+      if (!audioCtx) {
+        var AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) audioCtx = new AudioCtx();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    } catch(e) {}
+    return audioCtx;
+  }
+
+  // Auto-resume audio on first user gesture anywhere in document
+  ['click', 'touchstart', 'mousedown', 'keydown'].forEach(function(evtName) {
+    window.addEventListener(evtName, function() {
+      getAudioContext();
+    }, { passive: true });
+  });
+
+  window.playSfx = window.playSound = function(type) {
+    try {
+      var ctx = getAudioContext();
+      if (!ctx) return;
+      var now = ctx.currentTime;
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      type = String(type || 'pop').toLowerCase();
+      if (type === 'pop' || type === 'bubble') {
+        // 清脆气泡/戳破音效
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(350, now);
+        osc.frequency.exponentialRampToValueAtTime(850, now + 0.08);
+        gain.gain.setValueAtTime(0.3, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
+        osc.start(now);
+        osc.stop(now + 0.09);
+      } else if (type === 'laser' || type === 'shoot') {
+        // 战机激光/射击
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(880, now);
+        osc.frequency.exponentialRampToValueAtTime(120, now + 0.12);
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+        osc.start(now);
+        osc.stop(now + 0.13);
+      } else if (type === 'hit' || type === 'explosion') {
+        // 击中或爆炸音效
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(150, now);
+        osc.frequency.exponentialRampToValueAtTime(30, now + 0.2);
+        gain.gain.setValueAtTime(0.3, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      } else if (type === 'coin' || type === 'score') {
+        // 得分金色清脆音效
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(987.77, now);
+        osc.frequency.setValueAtTime(1318.51, now + 0.08);
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.28);
+        osc.start(now);
+        osc.stop(now + 0.29);
+      } else if (type === 'win' || type === 'powerup') {
+        // 胜利连击大三度音阶
+        [523.25, 659.25, 783.99, 1046.50].forEach(function(freq, i) {
+          try {
+            var o = ctx.createOscillator();
+            var g = ctx.createGain();
+            o.connect(g);
+            g.connect(ctx.destination);
+            o.frequency.setValueAtTime(freq, now + i * 0.08);
+            g.gain.setValueAtTime(0.2, now + i * 0.08);
+            g.gain.exponentialRampToValueAtTime(0.01, now + i * 0.08 + 0.16);
+            o.start(now + i * 0.08);
+            o.stop(now + i * 0.08 + 0.17);
+          } catch(e) {}
+        });
+      } else if (type === 'gameover' || type === 'lose') {
+        // 失败低音回落
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(320, now);
+        osc.frequency.linearRampToValueAtTime(100, now + 0.35);
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
+        osc.start(now);
+        osc.stop(now + 0.36);
+      } else {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(440, now);
+        gain.gain.setValueAtTime(0.2, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+        osc.start(now);
+        osc.stop(now + 0.1);
+      }
+    } catch(err) {}
+  };
+
+  // 4. Superpower: Pixel-Perfect Canvas Coordinate Transformation (解决点不中问题)
+  window.getCanvasCoords = window.getCanvasMousePos = function(canvas, evt) {
+    if (!canvas) return { x: 0, y: 0 };
+    var rect = canvas.getBoundingClientRect();
+    var clientX = evt.clientX;
+    var clientY = evt.clientY;
+    if ((clientX === undefined || clientY === undefined) && evt.touches && evt.touches.length > 0) {
+      clientX = evt.touches[0].clientX;
+      clientY = evt.touches[0].clientY;
+    } else if ((clientX === undefined || clientY === undefined) && evt.changedTouches && evt.changedTouches.length > 0) {
+      clientX = evt.changedTouches[0].clientX;
+      clientY = evt.changedTouches[0].clientY;
+    }
+    var scaleX = canvas.width / (rect.width || 1);
+    var scaleY = canvas.height / (rect.height || 1);
+    return {
+      x: ((clientX !== undefined ? clientX : 0) - rect.left) * scaleX,
+      y: ((clientY !== undefined ? clientY : 0) - rect.top) * scaleY
+    };
+  };
+
+  // Monkey-patch getMousePos directly onto HTMLCanvasElement prototype
+  try {
+    if (window.HTMLCanvasElement && !HTMLCanvasElement.prototype.getMousePos) {
+      HTMLCanvasElement.prototype.getMousePos = function(evt) {
+        return window.getCanvasCoords(this, evt);
+      };
+    }
+  } catch(e) {}
+
+  // 5. Canvas Focus, Contrast & Parent messaging
+  function setupCanvases() {
+    try {
+      var bodyBg = window.getComputedStyle(document.body).backgroundColor;
+      if (!bodyBg || bodyBg === 'rgba(0, 0, 0, 0)' || bodyBg === 'transparent') {
+        document.body.style.backgroundColor = '#090d16';
+        document.body.style.color = '#ffffff';
+      }
+    } catch(e) {}
+
+    var canvases = document.querySelectorAll('canvas');
+    canvases.forEach(function(cvs) {
+      if (!cvs.getAttribute('tabindex')) {
+        cvs.setAttribute('tabindex', '0');
+        cvs.style.outline = 'none';
+      }
+      try {
+        if (!cvs.style.display) {
+          cvs.style.display = 'block';
+        }
+      } catch(e) {}
+    });
+  }
+
+  // 6. Zero-Network Inline Confetti Fireworks (100% Reliable, 0 Network Request)
+  window.confetti = function(opts) {
+    try {
+      opts = opts || {};
+      var count = opts.particleCount || 75;
+      var cvs = document.createElement('canvas');
+      cvs.style.position = 'fixed';
+      cvs.style.top = '0';
+      cvs.style.left = '0';
+      cvs.style.width = '100vw';
+      cvs.style.height = '100vh';
+      cvs.style.pointerEvents = 'none';
+      cvs.style.zIndex = '999999';
+      cvs.width = window.innerWidth;
+      cvs.height = window.innerHeight;
+      document.body.appendChild(cvs);
+      var ctx = cvs.getContext('2d');
+      var colors = ['#f43f5e', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#facc15'];
+      var particles = [];
+      for (var i = 0; i < count; i++) {
+        particles.push({
+          x: cvs.width * (0.25 + Math.random() * 0.5),
+          y: cvs.height * 0.4,
+          vx: (Math.random() - 0.5) * 14,
+          vy: -Math.random() * 12 - 4,
+          size: Math.random() * 8 + 4,
+          color: colors[Math.floor(Math.random() * colors.length)],
+          rotation: Math.random() * 360,
+          vr: (Math.random() - 0.5) * 16,
+          alpha: 1
+        });
+      }
+      var frame = 0;
+      function anim() {
+        if (frame > 120) {
+          if (cvs.parentNode) cvs.parentNode.removeChild(cvs);
+          return;
+        }
+        ctx.clearRect(0, 0, cvs.width, cvs.height);
+        particles.forEach(function(p) {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.35;
+          p.rotation += p.vr;
+          p.alpha -= 0.008;
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rotation * Math.PI / 180);
+          ctx.globalAlpha = Math.max(0, p.alpha);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
+          ctx.restore();
+        });
+        frame++;
+        requestAnimationFrame(anim);
+      }
+      anim();
+    } catch(e) {}
+  };
+
+  // 7. Universal Button & Restart Action Guardian (100% Responsive Restart)
+  document.addEventListener('click', function(ev) {
+    var target = ev.target;
+    if (!target) return;
+    var btn = target.closest ? target.closest('button, [role="button"], a.btn, div.btn, input[type="button"], span.btn') : target;
+    if (!btn) return;
+    var txt = (btn.innerText || btn.textContent || btn.value || '').trim().toLowerCase();
+    if (txt.includes('restart') || txt.includes('重新开始') || txt.includes('重玩') || txt.includes('再来一次') || txt.includes('reset') || txt.includes('重开') || txt.includes('再玩一局')) {
+      try { window.playSfx('coin'); } catch(e) {}
+      var handled = false;
+      if (typeof window.restart === 'function') {
+        try { window.restart(); handled = true; } catch(err) {}
+      }
+      if (!handled && typeof window.initGame === 'function') {
+        try { window.initGame(); handled = true; } catch(err) {}
+      }
+      if (!handled && typeof window.init === 'function') {
+        try { window.init(); handled = true; } catch(err) {}
+      }
+      if (!handled && typeof window.startGame === 'function') {
+        try { window.startGame(); handled = true; } catch(err) {}
+      }
+      if (!handled && typeof window.reset === 'function') {
+        try { window.reset(); handled = true; } catch(err) {}
+      }
+      // If local function didn't restart or if caller requested, send event to parent to reload iframe seamlessly
+      try {
+        window.parent.postMessage({ type: 'VIBE_RESTART_REQUEST' }, '*');
+      } catch(err) {}
+    }
+  }, true);
+
+  // Receive manual wake-up instruction from parent window
+  window.addEventListener('message', function(ev) {
+    if (ev.data && (ev.data.type === 'TRIGGER_WAKEUP' || ev.data.type === 'VIBE_ACTIVATE_KEYBOARD')) {
+      var canvases = document.querySelectorAll('canvas');
+      canvases.forEach(function(cvs) {
+        cvs.focus();
+      });
+      window.parent.postMessage({ type: 'VIBE_SANDBOX_FOCUSED' }, '*');
+    }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupCanvases);
+  } else {
+    setupCanvases();
+  }
+})();
+<\/script>
+`;
+
+    if (html.includes('<head>')) {
+      return html.replace('<head>', '<head>' + probeScript);
+    } else if (html.includes('<!DOCTYPE html>')) {
+      return html.replace('<!DOCTYPE html>', '<!DOCTYPE html>' + probeScript);
+    } else if (html.includes('<html')) {
+      return html.replace(/<html[^>]*>/, '$&' + probeScript);
+    }
+    return probeScript + html;
+  };
+
+  // Helper to remove any <think> tags emitted by reasoning models in content
+  const stripThinking = (text: string): string => {
+    if (!text) return '';
+    return text.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
+  };
+
+  // Safely assemble code if the AI splits response into multiple blocks (html, css, js) or partial snippets
+  const assembleFromMarkdownBlocks = (rawText: string): string => {
+    if (!rawText) return '';
+    const text = stripThinking(rawText);
+    if (!text) return '';
+
+    // Direct check for complete HTML document
+    const endHtmlIndex = text.lastIndexOf('</html>');
+    if (endHtmlIndex !== -1) {
+      const docTypeIndex = text.indexOf('<!DOCTYPE html>');
+      const htmlStartIndex = text.indexOf('<html');
+      const start = docTypeIndex !== -1 ? docTypeIndex : htmlStartIndex;
+      if (start !== -1 && endHtmlIndex > start) {
+        return text.substring(start, endHtmlIndex + 7).trim();
+      }
+    }
+
+    // Match all ```tag ... ``` blocks
+    const blockRegex = /```([a-zA-Z0-9_-]*)\s*([\s\S]*?)```/g;
+    const blocks: { lang: string; code: string }[] = [];
+    let match;
+    while ((match = blockRegex.exec(text)) !== null) {
+      blocks.push({
+        lang: (match[1] || '').toLowerCase(),
+        code: match[2].trim(),
+      });
+    }
+
+    if (blocks.length === 0) return '';
+
+    // If one block is already a complete HTML document
+    for (const b of blocks) {
+      if (
+        b.code.includes('</html>') ||
+        (b.code.includes('<!DOCTYPE html>') && b.code.includes('</body>'))
+      ) {
+        return b.code;
+      }
+    }
+
+    // If multiple blocks exist (e.g. html, css, js split into 3 blocks)
+    let htmlPart = '';
+    let cssPart = '';
+    let jsPart = '';
+
+    for (const b of blocks) {
+      if (b.lang === 'html' || b.lang === 'htm') {
+        if (b.code.includes('<script') && b.code.includes('<style')) {
+          return b.code.startsWith('<!DOCTYPE')
+            ? b.code
+            : `<!DOCTYPE html>\n<html>\n<head>\n  <meta charset="UTF-8">\n</head>\n<body>\n${b.code}\n</body>\n</html>`;
+        }
+        htmlPart += b.code + '\n';
+      } else if (b.lang === 'css' || b.lang === 'style') {
+        cssPart += b.code + '\n';
+      } else if (
+        b.lang === 'js' ||
+        b.lang === 'javascript' ||
+        b.lang === 'ts' ||
+        b.lang === 'typescript'
+      ) {
+        // Only accept if not natural language prose
+        if (!b.code.includes('```') && !b.code.startsWith('#') && !b.code.includes('【')) {
+          jsPart += b.code + '\n';
+        }
+      }
+    }
+
+    // If we extracted valid code from the blocks
+    if (htmlPart || jsPart || cssPart) {
+      const bodyContent = htmlPart.trim() || '<canvas id="canvas"></canvas>';
+      return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vibe Coding App</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #090d16; color: #fff; }
+    canvas { display: block; }
+    ${cssPart}
+  </style>
+</head>
+<body>
+  ${bodyContent}
+  ${jsPart ? `<script>\n${jsPart}\n</script>` : ''}
+</body>
+</html>`;
+    }
+
+    return '';
+  };
+
+  // Extract HTML only when structurally complete (prevents streaming syntax crashes)
+  const extractCompleteHtml = (text: string): string => {
+    if (!text) return '';
+    return assembleFromMarkdownBlocks(text);
+  };
+
+  // Extract HTML from text stream or message
+  const extractHtml = (text: string): string => {
+    if (!text) return '';
+    const clean = stripThinking(text);
+    const complete = assembleFromMarkdownBlocks(clean);
+    if (complete) return complete;
+
+    // Fallback: Check if there's unclosed markdown block containing complete html tag
+    if (clean.includes('</html>')) {
+      const start =
+        clean.indexOf('<!DOCTYPE html>') !== -1
+          ? clean.indexOf('<!DOCTYPE html>')
+          : clean.indexOf('<html');
+      const end = clean.lastIndexOf('</html>');
+      if (start !== -1 && end > start) {
+        return clean.substring(start, end + 7).trim();
+      }
+    }
+
+    return '';
+  };
+
+  const getCleanNote = (text: string) => {
+    if (!text) return '';
+    // Clean all code blocks cleanly without leaving multiple badges
+    const withoutCode = text.replace(/```[a-z0-9_-]*[\s\S]*?(?:```|$)/gi, '').trim();
+    const cleaned = withoutCode.replace(/\n{3,}/g, '\n\n');
+    return cleaned ? `【代码已实时在右侧沙箱运行】\n\n${cleaned}` : '【代码已实时在右侧沙箱运行】';
+  };
+
+  // Scroll to bottom
+  const scrollToBottom = () => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  // Load public info on mount
+  useEffect(() => {
+    fetch('/api/info')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.model_name) {
+          setModelName(data.model_name);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Listen to sandbox events (errors, logs, canvas focus)
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'VIBE_SANDBOX_ERROR') {
+        const errMsg = String(data.message || '运行未知异常');
+        setSandboxError({
+          message: errMsg,
+          lineno: data.lineno,
+          colno: data.colno,
+          stack: data.stack,
+        });
+        setConsoleLogs((prev) => [
+          ...prev.slice(-49),
+          {
+            id: 'err_' + Date.now() + Math.random(),
+            level: 'error',
+            text: `[运行时异常] ${errMsg} ${data.lineno ? `(行: ${data.lineno})` : ''}`,
+            time: new Date().toLocaleTimeString(),
+          },
+        ]);
+      } else if (data.type === 'VIBE_SANDBOX_LOG') {
+        setConsoleLogs((prev) => [
+          ...prev.slice(-49),
+          {
+            id: 'log_' + Date.now() + Math.random(),
+            level: data.level || 'log',
+            text: data.text || '',
+            time: new Date().toLocaleTimeString(),
+          },
+        ]);
+      } else if (data.type === 'VIBE_SANDBOX_FOCUSED') {
+        setFocusTipText('✅ 已激活按键控制！试着按【空格键】或【方向键】操作');
+        setShowFocusTip(true);
+        setTimeout(() => setShowFocusTip(false), 2500);
+      } else if (data.type === 'VIBE_RESTART_REQUEST') {
+        // Sandboxed button clicked restart/reset/replay - auto reload sandbox cleanly
+        if (iframeRef.current && currentHtmlRef.current) {
+          const probed = injectSandboxProbe(currentHtmlRef.current);
+          setSandboxError(null);
+          iframeRef.current.srcdoc = '';
+          setTimeout(() => {
+            if (iframeRef.current) {
+              iframeRef.current.srcdoc = probed;
+            }
+          }, 60);
+        }
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
+
+  // Sync iframe and decompose multi-file project whenever currentHtml changes
+  useEffect(() => {
+    currentHtmlRef.current = currentHtml;
+    if (currentHtml) {
+      try {
+        const files = decomposeHtmlToProject(currentHtml);
+        setProjectFiles(files);
+      } catch (e) {
+        console.error('Project decomposition error:', e);
+      }
+      const probedHtml = injectSandboxProbe(currentHtml);
+      setSandboxError(null); // Reset error on new html update
+      if (iframeRef.current) {
+        iframeRef.current.srcdoc = probedHtml;
+        setLastUpdated(new Date().toLocaleTimeString());
+      }
+      if (fullscreenIframeRef.current) {
+        fullscreenIframeRef.current.srcdoc = probedHtml;
+      }
+    }
+  }, [currentHtml, isFullscreen]);
+
+  // Initialize theme from localStorage and fetch uploaded projects count
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const savedTheme = localStorage.getItem('vibe_theme') as 'dark' | 'light';
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        setTheme(savedTheme);
+      }
+    }
+    fetchProjectsCount();
+  }, []);
+
+  const toggleTheme = () => {
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(nextTheme);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('vibe_theme', nextTheme);
+    }
+  };
+
+  const fetchProjectsCount = async () => {
+    try {
+      const res = await fetch('/api/projects');
+      if (res.ok) {
+        const data = await res.json();
+        setTotalProjectsCount(data.total || 0);
+      }
+    } catch {
+      // Ignore background counter fetch failure gracefully
+    }
+  };
+
+  const handleProjectUploaded = (project: any) => {
+    setTotalProjectsCount((prev) => prev + 1);
+    const noticeMsg: ChatMessage = {
+      id: 'upload_notice_' + Date.now(),
+      role: 'assistant',
+      content: `🎉 你的作品《${project.title}》（作者：${project.author}）已成功上传到社团服务器并公开发布！\n\n所有同学与老师均可在【作品广场】或【后台面板】中浏览、试玩并为你点赞！你可以点击顶部【作品广场】查看展示效果。`,
+    };
+    setMessages((prev) => [...prev, noticeMsg]);
+  };
+
+  const handleLoadProjectFromGallery = (project: ProjectItem) => {
+    if (project.code) {
+      setCurrentHtml(project.code);
+      setLastUpdated(new Date().toLocaleTimeString());
+      setSandboxError(null);
+      if (iframeRef.current) {
+        iframeRef.current.srcdoc = injectSandboxProbe(project.code);
+      }
+      setActiveTab('preview');
+      const loadMsg: ChatMessage = {
+        id: 'load_notice_' + Date.now(),
+        role: 'assistant',
+        content: `⚡ 已从社团作品广场载入作品《${project.title}》（作者：${project.author}）。\n代码已注入右侧沙箱即时运行！你可以在下方对话框中向 AI 输入新的需求进行迭代，例如：“增加背景音乐”、“加入得分榜”等。`,
+      };
+      setMessages((prev) => [...prev, loadMsg]);
+    }
+  };
+
+  const handleRemixProjectFromGallery = (project: ProjectItem) => {
+    if (project.code) {
+      setCurrentHtml(project.code);
+      setLastUpdated(new Date().toLocaleTimeString());
+      setSandboxError(null);
+      if (iframeRef.current) {
+        iframeRef.current.srcdoc = injectSandboxProbe(project.code);
+      }
+      setInput(`请在同学《${project.title}》（作者：${project.author}）的代码基础上帮我改进：`);
+      setActiveTab('chat');
+    }
+  };
+
+  // Handle Send Message
+  const handleSendMessage = async (customPrompt?: string) => {
+    const textToSend = (customPrompt || input).trim();
+    if (!textToSend || isGenerating) return;
+
+    setInput('');
+    const userMsgId = 'user_' + Date.now();
+    const assistantMsgId = 'asst_' + Date.now();
+
+    const newMessages: ChatMessage[] = [
+      ...messages,
+      { id: userMsgId, role: 'user', content: textToSend },
+      { id: assistantMsgId, role: 'assistant', content: '', isStreaming: true },
+    ];
+    setMessages(newMessages);
+    setIsGenerating(true);
+    setTimeout(scrollToBottom, 50);
+
+    const apiHistory = [
+      ...messages.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: textToSend },
+    ];
+
+    abortControllerRef.current = new AbortController();
+
+    try {
+      const res = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: apiHistory }),
+        signal: abortControllerRef.current.signal,
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || `请求失败 [${res.status}]`);
+      }
+
+      if (!res.body) {
+        throw new Error('响应流为空');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let accumulated = '';
+      let accumulatedReasoning = '';
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || !trimmed.startsWith('data:')) continue;
+          const dataStr = trimmed.replace(/^data:\s*/, '');
+          if (dataStr === '[DONE]') break;
+
+          try {
+            const parsed = JSON.parse(dataStr);
+            if (parsed.error) {
+              accumulated += `\n❌ ${parsed.error}`;
+              break;
+            }
+            const deltaChoice = parsed.choices?.[0]?.delta;
+            const deltaContent = deltaChoice?.content || '';
+            const deltaReasoning = deltaChoice?.reasoning_content || '';
+
+            if (deltaReasoning) {
+              accumulatedReasoning += deltaReasoning;
+            }
+            if (deltaContent) {
+              accumulated += deltaContent;
+            }
+
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMsgId
+                  ? {
+                      ...msg,
+                      content: accumulated,
+                      reasoning: accumulatedReasoning,
+                    }
+                  : msg
+              )
+            );
+
+            // Only update live sandbox when code is structurally complete, preventing mid-stream syntax errors
+            const cleanAcc = stripThinking(accumulated);
+            const completeCode = extractCompleteHtml(cleanAcc);
+            if (completeCode && completeCode.length > 50) {
+              setCurrentHtml(completeCode);
+            }
+          } catch {
+            // ignore non-json
+          }
+        }
+      }
+
+      // Final code update
+      const cleanAcc = stripThinking(accumulated);
+      const finalCode = extractHtml(cleanAcc);
+      if (finalCode) {
+        setCurrentHtml(finalCode);
+        if (window.innerWidth < 768) {
+          setActiveTab('preview');
+        }
+      }
+    } catch (err: any) {
+      if (err.name !== 'AbortError') {
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  content:
+                    msg.content + `\n\n⚠️ 出错: ${err.message || '网络连接异常，请检查后端配置'}`,
+                }
+              : msg
+          )
+        );
+      }
+    } finally {
+      setIsGenerating(false);
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === assistantMsgId ? { ...msg, isStreaming: false } : msg
+        )
+      );
+      abortControllerRef.current = null;
+      setTimeout(scrollToBottom, 100);
+    }
+  };
+
+  const handleStop = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsGenerating(false);
+  };
+
+  const handleNewProject = () => {
+    handleStop();
+    setMessages([]);
+    setCurrentHtml('');
+    setProjectFiles({
+      'index.html': '',
+      'style.css': '',
+      'game.js': '',
+      'README.md': '',
+    });
+    setLastUpdated('');
+    setSandboxError(null);
+    setConsoleLogs([]);
+    if (iframeRef.current) iframeRef.current.srcdoc = '';
+    if (fullscreenIframeRef.current) fullscreenIframeRef.current.srcdoc = '';
+  };
+
+  const handleApplyEditedCode = (newHtml: string, updatedFiles: ProjectFiles) => {
+    setCurrentHtml(newHtml);
+    setProjectFiles(updatedFiles);
+    setSandboxError(null);
+    setLastUpdated(new Date().toLocaleTimeString());
+    const probed = injectSandboxProbe(newHtml);
+    if (iframeRef.current) {
+      iframeRef.current.srcdoc = probed;
+    }
+    if (fullscreenIframeRef.current) {
+      fullscreenIframeRef.current.srcdoc = probed;
+    }
+  };
+
+  const handleExportZip = async (customFiles?: ProjectFiles) => {
+    const filesToExport = customFiles || projectFiles;
+    if (!filesToExport['index.html'] && !currentHtml) {
+      alert('当前暂无可导出的应用代码');
+      return;
+    }
+    try {
+      setIsExportingZip(true);
+      const files = filesToExport['index.html'] ? filesToExport : decomposeHtmlToProject(currentHtml);
+      const firstUserMsg = messages.find((m) => m.role === 'user')?.content || 'vibe-project';
+      const safeProjectName = firstUserMsg.slice(0, 24).trim();
+      await downloadProjectAsZip(files, safeProjectName || 'vibe-project');
+    } catch (err: any) {
+      console.error('Export zip failed:', err);
+      handleExportHtml();
+    } finally {
+      setIsExportingZip(false);
+    }
+  };
+
+  const handleExportHtml = () => {
+    if (!currentHtml) {
+      alert('当前暂无可导出的应用代码');
+      return;
+    }
+    const blob = new Blob([currentHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `vibe-app-${dateStr}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopySource = () => {
+    if (!currentHtml) return;
+    navigator.clipboard.writeText(currentHtml);
+    setCopySuccess(true);
+    setTimeout(() => setCopySuccess(false), 2000);
+  };
+
+  const handleFocusSandbox = () => {
+    try {
+      if (iframeRef.current && iframeRef.current.contentWindow) {
+        iframeRef.current.contentWindow.focus();
+        try {
+          const doc = iframeRef.current.contentDocument;
+          const cvs = doc?.querySelector('canvas');
+          if (cvs) (cvs as HTMLElement).focus();
+
+          iframeRef.current.contentWindow.postMessage({ type: 'TRIGGER_WAKEUP' }, '*');
+
+          // 尝试触发内部可能存在的真实按钮
+          const btns = doc?.querySelectorAll('button, [role="button"], a.btn, div.btn');
+          btns?.forEach((btn) => {
+            const txt = (btn.textContent || '').trim().toLowerCase();
+            if (txt.includes('开始') || txt.includes('start') || txt.includes('play')) {
+              (btn as HTMLElement).click();
+            }
+          });
+
+          // 分发 Space / Enter 键盘事件直接唤醒游戏
+          const spaceEvt = new KeyboardEvent('keydown', { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true });
+          const enterEvt = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true });
+          iframeRef.current.contentWindow.dispatchEvent(spaceEvt);
+          doc?.dispatchEvent(spaceEvt);
+          iframeRef.current.contentWindow.dispatchEvent(enterEvt);
+          doc?.dispatchEvent(enterEvt);
+          if (cvs) {
+            cvs.dispatchEvent(spaceEvt);
+            cvs.dispatchEvent(enterEvt);
+          }
+        } catch {}
+      }
+    } catch {}
+    setFocusTipText('✅ 已触发唤醒！请试着用鼠标点击画面、按【空格键】或滑动鼠标开玩');
+    setShowFocusTip(true);
+    setTimeout(() => setShowFocusTip(false), 3500);
+  };
+
+  const handleAutoFixError = () => {
+    if (!sandboxError) return;
+    const prompt = `刚才生成的应用在浏览器运行时抛出异常：
+"${sandboxError.message}"${sandboxError.lineno ? `（代码第 ${sandboxError.lineno} 行）` : ''}
+
+【极重要防崩溃与完整功能要求】：
+1. 请彻底修复该错误。所有函数和变量必须在使用前完整声明并实现逻辑，绝对严禁只写一个空壳函数或空函数体应付差事！
+2. 重新输出完整的工程代码，必须完整保留并保证运行：实体移动、主循环帧刷新清屏、碰撞判定与视觉渲染！
+3. 页面加载后必须 100% 自动启动运行、零报错、画面完整！`;
+    setSandboxError(null);
+    handleSendMessage(prompt);
+  };
+
+  const handleSafeFallbackRewrite = () => {
+    // 寻找最初的真实需求提示词（跳过系统报错提示）
+    const originalMsg =
+      messages.find(
+        (m) =>
+          m.role === 'user' &&
+          !m.content.includes('抛出异常') &&
+          !m.content.includes('报错') &&
+          !m.content.includes('重构指令')
+      )?.content || '制作经典的星际飞机大战小游戏';
+
+    const shortTopic = originalMsg.length > 150 ? originalMsg.slice(0, 150) + '...' : originalMsg;
+
+    const safePrompt = `【⚠️ 降级保底重构指令：确保 100% 运行，零报错，不黑屏】
+当前任务主题：“${shortTopic}”
+由于刚才修修补补的代码在运行时出现异常或功能残缺，请【完全抛弃刚才的代码】，从零重新生成一个极其稳健、绝无报错的标准版 Web 工程应用：
+1. 【零报错第一铁律】：宁可功能精简，绝不能出现任何 JavaScript 运行时错误！所有变量和函数（如 updateGame, gameLoop 等）必须在使用前完整声明并实现其逻辑，严禁调用未定义函数，严禁抛出 ReferenceError！
+2. 【满屏视觉与自启动】：页面加载后主循环立即启动绘制，Canvas 自适应全屏居中显示（背景深邃星空，有动态实体），严禁留空黑色画布或局部空白！
+3. 【Canvas 防拉丝防重影清屏铁律】：动画循环每一帧第一行必须清屏重绘背景：\`ctx.fillStyle = '#090d16'; ctx.fillRect(0, 0, canvas.width, canvas.height);\`，彻底杜绝残影竖条！
+4. 【极简可用操控】：鼠标在画面内滑动直接控制实体跟随移动，支持自动判定或触屏点击。提供醒目的 HTML <button> 开始按钮（居中置顶）或点击画面任意处开局。
+请直接输出完整开箱即用的模块化工程代码，确保学生一打开就能直接玩！`;
+
+    setSandboxError(null);
+    setShowTroubleshoot(false);
+    handleSendMessage(safePrompt);
+  };
+
+  const handleQuickPrompt = (promptText: string) => {
+    setShowTroubleshoot(false);
+    handleSendMessage(promptText);
+  };
+
+  const handleRefreshIframe = () => {
+    if (iframeRef.current && currentHtml) {
+      const probedHtml = injectSandboxProbe(currentHtml);
+      setSandboxError(null);
+      iframeRef.current.srcdoc = '';
+      setTimeout(() => {
+        if (iframeRef.current) {
+          iframeRef.current.srcdoc = probedHtml;
+        }
+      }, 50);
+    }
+  };
+
+  return (
+    <div
+      className={`h-screen w-screen flex flex-col select-none overflow-hidden font-sans antialiased transition-colors duration-150 ${
+        isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-100 text-slate-900'
+      }`}
+    >
+      {/* Top Navigation Bar */}
+      <header
+        id="vibe-header"
+        className={`h-14 border-b px-3 sm:px-5 flex items-center justify-between shrink-0 z-20 transition-colors ${
+          isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200 shadow-xs'
+        }`}
+      >
+        <div className="flex items-center space-x-3">
+          <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-base shadow-sm">
+            ⚡
+          </div>
+          <div>
+            <div className="flex items-center space-x-2">
+              <span className={`font-bold text-sm tracking-wide ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                Vibe Coding <span className="text-emerald-500 font-medium">氛围编程</span>
+              </span>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded font-medium flex items-center space-x-1 ${
+                  isDark
+                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-300'
+                }`}
+                title="AI 智能驱动引擎已就绪"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse inline-block" />
+                <span>AI 智绘引擎</span>
+              </span>
+              <span
+                className={`hidden xl:inline-flex items-center text-[10px] px-2 py-0.5 rounded border ${
+                  isDark
+                    ? 'bg-slate-800/80 text-slate-300 border-slate-700/60'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                🚀 50人全异步高并发
+              </span>
+            </div>
+            <p className={`text-[11px] hidden sm:block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              自然语言驱动 · 多文件工程解耦与 ZIP 打包导出 · 教师机 Docker 局域网接入
+            </p>
+          </div>
+        </div>
+
+        {/* Mobile Tab Switcher */}
+        <div
+          className={`flex md:hidden p-0.5 rounded-lg border text-xs ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-200'
+          }`}
+        >
+          <button
+            onClick={() => setActiveTab('chat')}
+            className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center space-x-1 ${
+              activeTab === 'chat'
+                ? 'bg-emerald-600 text-white shadow'
+                : isDark
+                ? 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span>💬 对话</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('preview')}
+            className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center space-x-1 ${
+              activeTab === 'preview'
+                ? 'bg-emerald-600 text-white shadow'
+                : isDark
+                ? 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span>⚡ 预览</span>
+            {currentHtml && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>}
+          </button>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex items-center space-x-1.5 sm:space-x-2">
+          {/* 社团作品展示广场 */}
+          <button
+            onClick={() => {
+              setGalleryInitialTab('all');
+              setShowGalleryModal(true);
+            }}
+            className={`inline-flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-xl border transition shadow-sm ${
+              isDark
+                ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300'
+            }`}
+            title="浏览全社团同学分享的优秀作品与即时试玩"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+            <span className="hidden sm:inline">作品广场</span>
+            <span className="sm:hidden">广场</span>
+            {totalProjectsCount > 0 && (
+              <span
+                className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+                  isDark ? 'bg-emerald-500/30 text-emerald-300' : 'bg-emerald-200 text-emerald-900'
+                }`}
+              >
+                {totalProjectsCount}
+              </span>
+            )}
+          </button>
+
+          {/* 我的作品 */}
+          <button
+            onClick={() => {
+              setGalleryInitialTab('my');
+              setShowGalleryModal(true);
+            }}
+            className={`hidden md:inline-flex items-center space-x-1 px-2.5 py-1.5 text-xs font-medium rounded-xl border transition ${
+              isDark
+                ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-800'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+            }`}
+            title="查看和展示我之前上传到服务器的作品"
+          >
+            <User className="w-3.5 h-3.5 text-teal-400" />
+            <span>我的作品</span>
+          </button>
+
+          {/* 上传当前作品 */}
+          {currentHtml && (
+            <button
+              onClick={() => setShowUploadModal(true)}
+              className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl transition shadow flex items-center"
+              title="将当前生成的作品发布上传到社团服务器与广场"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>上传作品</span>
+            </button>
+          )}
+
+          {/* 皮肤设置 (亮/暗切换) */}
+          <button
+            onClick={toggleTheme}
+            className={`inline-flex items-center space-x-1 px-2.5 py-1.5 text-xs font-medium rounded-xl border transition ${
+              isDark
+                ? 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-slate-800'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+            }`}
+            title={isDark ? '当前为深色模式，点击切换至浅色明朗模式' : '当前为浅色模式，点击切换至深色极客模式'}
+          >
+            {isDark ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden lg:inline">亮色皮肤</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-indigo-600" />
+                <span className="hidden lg:inline">暗色皮肤</span>
+              </>
+            )}
+          </button>
+
+          {currentHtml && (
+            <>
+              <button
+                onClick={() => setShowSourceCode(true)}
+                className={`hidden sm:inline-flex items-center space-x-1.5 px-2.5 py-1.5 text-xs font-medium rounded-xl border transition ${
+                  isDark
+                    ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-800'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                }`}
+                title="在线编辑多文件工程源码并重新编译运行 (index.html, style.css, game.js)"
+              >
+                <Code2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>工程源码</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold bg-emerald-500/20 text-emerald-400">
+                  可编辑·运行
+                </span>
+              </button>
+
+              <button
+                onClick={() => handleExportZip()}
+                disabled={isExportingZip}
+                className={`hidden sm:inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition shadow-sm ${
+                  isDark
+                    ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border-emerald-500/40'
+                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300'
+                }`}
+                title="导出标准多文件 ZIP 工程压缩包 (包含 index.html, style.css, game.js, README.md)"
+              >
+                {isExportingZip ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+                <span>导出 (ZIP)</span>
+              </button>
+            </>
+          )}
+
+          <button
+            onClick={handleNewProject}
+            className={`inline-flex items-center space-x-1 px-2.5 py-1.5 text-xs font-medium rounded-xl border transition ${
+              isDark
+                ? 'text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border-slate-800'
+                : 'text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 border-slate-300'
+            }`}
+            title="清空记录并开启新项目"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-slate-400" />
+            <span className="hidden md:inline">新建</span>
+          </button>
+
+          <Link
+            href="/admin"
+            className={`p-1.5 rounded-xl border transition ${
+              isDark
+                ? 'text-slate-400 hover:text-slate-200 bg-slate-900 border-slate-800 hover:bg-slate-800'
+                : 'text-slate-600 hover:text-slate-900 bg-slate-100 border-slate-300 hover:bg-slate-200'
+            }`}
+            title="教师后台管理"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex overflow-hidden relative">
+        {/* Left Column: Chat Dialogue Area */}
+        <section
+          id="chat-column"
+          className={`w-full md:w-[480px] lg:w-[520px] xl:w-[560px] flex-col border-r shrink-0 h-full select-text transition-colors ${
+            isDark ? 'border-slate-800 bg-slate-950' : 'border-slate-200 bg-slate-50/50'
+          } ${activeTab === 'chat' ? 'flex' : 'hidden md:flex'}`}
+        >
+          {/* Messages List */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {messages.length === 0 && (
+              <div
+                className={`h-full flex flex-col items-center justify-center text-center p-6 space-y-4 select-text ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
+                <div
+                  className={`w-14 h-14 rounded-2xl flex items-center justify-center text-2xl shadow-inner ${
+                    isDark
+                      ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400'
+                      : 'bg-emerald-50 border border-emerald-200 text-emerald-600'
+                  }`}
+                >
+                  💡
+                </div>
+                <div className="space-y-1.5 max-w-sm">
+                  <h3 className={`text-base font-bold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                    开启自主氛围编程 (Vibe Coding)
+                  </h3>
+                  <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                    请在下方输入框中，用你自己的语言自由描述你想创作的互动动画、小游戏或创意作品。
+                  </p>
+                </div>
+
+                <div
+                  className={`text-left text-xs p-4 rounded-2xl border max-w-md w-full space-y-2.5 leading-relaxed ${
+                    isDark
+                      ? 'bg-slate-900/60 border-slate-800 text-slate-300'
+                      : 'bg-white border-slate-200 text-slate-700 shadow-xs'
+                  }`}
+                >
+                  <div className="font-semibold text-emerald-500 flex items-center space-x-1.5 text-xs">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>社团自主创作灵感建议（尝试在下方输入描述）：</span>
+                  </div>
+                  <ul className="space-y-1.5 pl-4 list-disc text-[11px] marker:text-emerald-500">
+                    <li>
+                      <strong>物理模拟与自然动画：</strong>例如“两个小球弹性碰撞动画”、“双摆与混沌运动演示”、“行星引力公转模拟”
+                    </li>
+                    <li>
+                      <strong>经典逻辑与互动游戏：</strong>例如“贪吃蛇经典小游戏”、“弹球接球反弹”、“井字棋智能对战”
+                    </li>
+                    <li>
+                      <strong>互动视听与创意乐器：</strong>例如“带声音与光晕的四音符电音琴”、“粒子随鼠标吸附扩散特效”
+                    </li>
+                    <li>
+                      <strong>实用学习工具与组件：</strong>例如“极简番茄钟倒计时”、“电子画板带霓虹笔刷”、“音符节拍器”
+                    </li>
+                  </ul>
+                  <div
+                    className={`text-[10px] pt-1.5 border-t ${
+                      isDark ? 'border-slate-800 text-slate-400' : 'border-slate-100 text-slate-500'
+                    }`}
+                  >
+                    🎯 提示：自主思考并详细描述实体数量、颜色和交互规则（例如：两球相撞有撞击声、可拖拽小球），生成体验更佳！
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex flex-col space-y-1 ${
+                  msg.role === 'user' ? 'items-end' : 'items-start'
+                }`}
+              >
+                <div className="flex items-center space-x-1.5 text-[11px] px-1">
+                  {msg.role === 'user' ? (
+                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>👤 我的需求</span>
+                  ) : (
+                    <span className="text-emerald-500 flex items-center space-x-1 font-medium">
+                      <span>⚡ 氛围导师</span>
+                      {msg.isStreaming && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
+                      )}
+                    </span>
+                  )}
+                </div>
+
+                {msg.role === 'user' ? (
+                  <div className="bg-emerald-600 text-white px-4 py-2.5 rounded-2xl rounded-br-sm max-w-[88%] text-xs sm:text-sm shadow-sm whitespace-pre-wrap break-words">
+                    {msg.content}
+                  </div>
+                ) : (
+                  <div
+                    className={`px-4 py-3 rounded-2xl rounded-bl-sm max-w-[96%] text-xs sm:text-sm shadow-sm space-y-2.5 border transition-colors ${
+                      isDark
+                        ? 'bg-slate-900 border-slate-800 text-slate-200'
+                        : 'bg-white border-slate-200 text-slate-800 shadow-xs'
+                    }`}
+                  >
+                    {/* 推理/思考过程流式展示 */}
+                    {msg.reasoning && (
+                      <details
+                        className={`text-xs rounded-xl border p-2.5 space-y-2 transition ${
+                          isDark
+                            ? 'bg-slate-950/80 border-slate-800 text-slate-400'
+                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                        }`}
+                        open={!msg.content}
+                      >
+                        <summary className="cursor-pointer font-mono font-medium flex items-center justify-between select-none list-none">
+                          <span className="flex items-center space-x-1.5 text-indigo-500 font-semibold">
+                            <Sparkles className="w-3.5 h-3.5 animate-spin" />
+                            <span>🧠 导师深度构思中 ({msg.reasoning.length} 字)...</span>
+                          </span>
+                          <span className="text-[10px] text-slate-400 hover:text-slate-200">
+                            {msg.content ? '已收起 · 点击展开' : '正在思考 · 点击折叠'}
+                          </span>
+                        </summary>
+                        <div className="max-h-48 overflow-y-auto text-[11px] leading-relaxed whitespace-pre-wrap font-mono pt-1.5 text-slate-400 border-t border-dashed border-slate-700/50">
+                          {msg.reasoning}
+                        </div>
+                      </details>
+                    )}
+
+                    {/* 正在请求且尚未产生字符时的明确状态指示 */}
+                    {msg.isStreaming && !msg.content && !msg.reasoning && (
+                      <div className="flex items-center space-x-2 text-xs text-slate-400 py-1 font-mono">
+                        <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
+                        <span>大模型已接收需求，正在构思并生成 HTML 应用...</span>
+                      </div>
+                    )}
+
+                    {/* 导师正文与说明 */}
+                    {msg.content ? (
+                      <div
+                        className={`leading-relaxed whitespace-pre-wrap break-words ${
+                          msg.isStreaming ? 'typing-cursor' : ''
+                        }`}
+                      >
+                        {getCleanNote(msg.content)}
+                      </div>
+                    ) : null}
+
+                    {/* 生成结束但因思考模型截断/超时导致空白时的自愈卡片 */}
+                    {!msg.isStreaming && !msg.content && !(extractHtml(msg.reasoning || '')) && (
+                      <div
+                        className={`p-3 rounded-xl border text-xs space-y-2 ${
+                          isDark
+                            ? 'bg-amber-950/30 border-amber-800/80 text-amber-300'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        <div className="font-semibold flex items-center space-x-1.5 text-amber-500">
+                          <AlertTriangle className="w-4 h-4" />
+                          <span>未收到模型生成的有效代码</span>
+                        </div>
+                        <p className="text-[11px] leading-relaxed opacity-90">
+                          当前云端 AI 运算服务响应排队超时或返回未完成，请点击下方重试或检查教师后台配置。
+                        </p>
+                        <div className="flex items-center space-x-2 pt-1">
+                          <button
+                            onClick={() => handleSendMessage(messages[messages.length - 2]?.content || '制作一个高品质戳气球小游戏')}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition shadow-xs"
+                          >
+                            重试生成
+                          </button>
+                          <a
+                            href="/admin"
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`px-3 py-1.5 rounded-lg border text-[11px] transition ${
+                              isDark
+                                ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
+                                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            教师后台切换极速模型
+                          </a>
+                        </div>
+                      </div>
+                    )}
+
+                    {(extractHtml(msg.content) || (msg.reasoning && extractHtml(msg.reasoning))) && (
+                      <div
+                        className={`pt-2 border-t flex items-center justify-between ${
+                          isDark ? 'border-slate-800' : 'border-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center space-x-1.5 text-xs text-emerald-500 font-mono font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>已注入沙箱即时运行</span>
+                        </div>
+                        <button
+                          onClick={() => {
+                            const codeToRun = extractHtml(msg.content) || extractHtml(msg.reasoning || '');
+                            if (codeToRun) {
+                              setCurrentHtml(codeToRun);
+                              setActiveTab('preview');
+                            }
+                          }}
+                          className={`text-[11px] px-2.5 py-1 rounded border transition ${
+                            isDark
+                              ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                              : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                          }`}
+                        >
+                          切换到此版本
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Chat Input Box */}
+          <div
+            className={`border-t transition-colors ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'
+            }`}
+          >
+            {/* Quick Optimization Pills when HTML is available */}
+            {currentHtml && !isGenerating && (
+              <div
+                className={`px-3.5 pt-2.5 pb-1 flex items-center space-x-1.5 overflow-x-auto no-scrollbar border-b ${
+                  isDark ? 'border-slate-900 bg-slate-950/80' : 'border-slate-200 bg-slate-50/90'
+                }`}
+              >
+                <span className={`text-[11px] shrink-0 flex items-center space-x-1 mr-1 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                  <Zap className="w-3 h-3 text-amber-500" />
+                  <span>快捷优化:</span>
+                </span>
+                {[
+                  {
+                    label: '🔊 加入清脆音效与彩带',
+                    prompt:
+                      '请为当前应用注入丰富的声色体验：动作或得分时调用沙箱内置 window.playSfx("pop"|"laser"|"coin"|"hit") 播放清脆音效，通关或达成高分时调用 window.confetti() 喷射彩色庆祝彩带，界面保留原有全部逻辑，保持稳定运行！',
+                  },
+                  {
+                    label: '🎯 触控坐标精准对齐',
+                    prompt:
+                      '请优化画面点击判定：使用沙箱内置的 const pos = window.getCanvasCoords(canvas, e) 来获取点击物理坐标（返回 {x, y}），确保鼠标点击与手机触碰 100% 像素级精准命中，彻底解决点不中的问题！',
+                  },
+                  {
+                    label: '🖐️ 鼠标拖拽+触屏丝滑跟随',
+                    prompt:
+                      '请优化操控手感：鼠标在画面内滑动或手指在手机屏幕上拖拽时，战机/挡板直接平滑跟随光标位置，响应灵敏无延迟。',
+                  },
+                  {
+                    label: '🚀 自动开火+动态星空',
+                    prompt:
+                      '请让玩家战机自动连续发射金色激光并播放音效，敌机按波次下落，并绘制深邃流动的动态宇宙星空背景与击碎爆炸粒子特效。',
+                  },
+                  {
+                    label: '🛡️ 保证运行·保底重写',
+                    prompt:
+                      '请重新输出一个最简单、最稳健、零报错的标准版应用。要求：所有函数和变量先声明后调用，主循环自启动，点击与滑动均灵敏可用，保证 100% 能跑起来！',
+                  },
+                ].map((pill, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => handleQuickPrompt(pill.prompt)}
+                    className={`shrink-0 text-[11px] px-2.5 py-1 rounded-full border transition whitespace-nowrap ${
+                      isDark
+                        ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-emerald-300 border-slate-800 hover:border-emerald-500/40'
+                        : 'bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border-slate-200 hover:border-emerald-400 shadow-xs'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="p-3.5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSendMessage();
+                }}
+                className="relative"
+              >
+                <textarea
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSendMessage();
+                    }
+                  }}
+                  disabled={isGenerating}
+                  rows={3}
+                  placeholder="描述你的想法，如：'制作一个翻转卡片配对记忆小游戏'，或'把刚刚的战机改为鼠标直接拖拽，加点爆炸音效'..."
+                  className={`w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border transition resize-none disabled:opacity-60 focus:outline-none focus:ring-1 ${
+                    isDark
+                      ? 'bg-slate-900 border-slate-800 text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:ring-emerald-500'
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-emerald-600 focus:ring-emerald-500 focus:bg-white'
+                  }`}
+                />
+
+                <div className="flex items-center justify-between mt-2 px-1">
+                  <span className={`text-[11px] hidden sm:inline ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                    回车发送 · Shift+回车换行 · 自动沙箱运行
+                  </span>
+                  <span className={`text-[11px] sm:hidden ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>自然语言即时生成</span>
+
+                  <div className="flex items-center space-x-2">
+                    {isGenerating ? (
+                      <button
+                        type="button"
+                        onClick={handleStop}
+                        className="px-3 py-1.5 bg-rose-600/80 hover:bg-rose-600 text-white rounded-lg text-xs font-medium transition flex items-center space-x-1.5"
+                      >
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                        <span>停止</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={!input.trim()}
+                        className={`px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow transition flex items-center space-x-1.5 ${
+                          isDark ? 'disabled:bg-slate-800 disabled:text-slate-500' : 'disabled:bg-slate-200 disabled:text-slate-400'
+                        }`}
+                      >
+                        <span>生成应用</span>
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        {/* Right Column: Live Preview Area */}
+        <section
+          id="preview-column"
+          className={`flex-1 flex-col h-full overflow-hidden transition-colors ${
+            isDark ? 'bg-slate-900' : 'bg-slate-200'
+          } ${activeTab === 'preview' ? 'flex' : 'hidden md:flex'}`}
+        >
+          {/* Preview Toolbar */}
+          <div
+            className={`h-10 border-b px-3 flex items-center justify-between shrink-0 transition-colors ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200 shadow-xs'
+            }`}
+          >
+            <div className="flex items-center space-x-2">
+              <span className={`inline-flex items-center space-x-1.5 text-xs font-medium ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    sandboxError
+                      ? 'bg-rose-500 animate-ping'
+                      : currentHtml
+                      ? 'bg-emerald-500 animate-pulse'
+                      : 'bg-slate-400'
+                  }`}
+                />
+                <span>实时沙箱 (Sandbox)</span>
+              </span>
+
+              {sandboxError ? (
+                <span className="text-[10px] bg-rose-500/10 text-rose-400 border border-rose-500/30 px-2 py-0.5 rounded font-mono">
+                  异常捕获
+                </span>
+              ) : lastUpdated ? (
+                <span className={`text-[10px] font-mono hidden sm:inline ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                  更新: {lastUpdated}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex items-center space-x-1.5">
+              {/* 🎮 唤醒开局 / 激活按键 */}
+              {currentHtml && (
+                <button
+                  onClick={handleFocusSandbox}
+                  className={`px-2.5 py-1 rounded-lg text-xs transition flex items-center space-x-1 font-medium shadow-sm border ${
+                    isDark
+                      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-500/40'
+                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300'
+                  }`}
+                  title="如果画面静止或等待按键，点击立即唤醒画面并激活键盘/触控"
+                >
+                  <Gamepad2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>唤醒开局</span>
+                </button>
+              )}
+
+              {/* 💻 在线编辑源码 & 重新运行 */}
+              {currentHtml && (
+                <button
+                  onClick={() => setShowSourceCode(true)}
+                  className={`px-2.5 py-1 rounded-lg text-xs transition flex items-center space-x-1 font-medium shadow-sm border ${
+                    isDark
+                      ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                  }`}
+                  title="在线编辑 HTML / CSS / JS 源码并重新编译运行"
+                >
+                  <Code2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>源码与编辑</span>
+                </button>
+              )}
+
+              {/* 💡 画面没动静？排查向导 */}
+              {currentHtml && (
+                <button
+                  onClick={() => setShowTroubleshoot(true)}
+                  className={`px-2.5 py-1 rounded-lg text-xs transition flex items-center space-x-1 shadow-sm font-medium border ${
+                    isDark
+                      ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-300'
+                  }`}
+                  title="如果生成后画面黑屏、按键没反应，点击打开排查向导"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-amber-500" />
+                  <span>画面没动静？</span>
+                </button>
+              )}
+
+              {/* 控制台日志 */}
+              {currentHtml && (
+                <button
+                  onClick={() => setShowConsoleLogs(!showConsoleLogs)}
+                  className={`px-2 py-1 rounded-lg text-xs transition flex items-center space-x-1 border ${
+                    consoleLogs.some((l) => l.level === 'error')
+                      ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                      : isDark
+                      ? 'bg-slate-900 text-slate-400 hover:text-slate-200 border-slate-800'
+                      : 'bg-slate-100 text-slate-700 hover:text-slate-900 border-slate-300'
+                  }`}
+                  title="查看沙箱内控制台输出与错误"
+                >
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">日志</span>
+                  <span className="text-[10px] font-mono">({consoleLogs.length})</span>
+                </button>
+              )}
+
+              {/* 🔄 重新开局 / 重启游戏 */}
+              {currentHtml && (
+                <button
+                  onClick={handleRefreshIframe}
+                  className={`px-2.5 py-1 rounded-lg text-xs transition flex items-center space-x-1 font-medium shadow-sm border ${
+                    isDark
+                      ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                  }`}
+                  title="重新开局（Restart / 重置游戏并重新加载）"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-blue-400" />
+                  <span>重开 (Restart)</span>
+                </button>
+              )}
+
+              <button
+                onClick={() => setIsFullscreen(true)}
+                disabled={!currentHtml}
+                className={`p-1.5 rounded transition ${
+                  isDark
+                    ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                } disabled:opacity-30`}
+                title="全屏运行体验"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                onClick={() => handleExportZip()}
+                disabled={!currentHtml || isExportingZip}
+                className={`sm:hidden p-1.5 rounded transition ${
+                  isDark
+                    ? 'text-emerald-400 hover:text-emerald-300 hover:bg-slate-800'
+                    : 'text-emerald-600 hover:text-emerald-700 hover:bg-slate-100'
+                } disabled:opacity-30`}
+                title="导出多文件工程 ZIP 包"
+              >
+                {isExportingZip ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Sandbox Error Banner */}
+          {sandboxError && (
+            <div className="bg-rose-950/90 border-b border-rose-500/40 px-3.5 py-2 flex items-center justify-between text-xs text-rose-200 backdrop-blur-sm z-10 shrink-0">
+              <div className="flex items-center space-x-2 truncate mr-3">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span className="font-semibold text-rose-300 shrink-0">代码报错：</span>
+                <span className="truncate font-mono text-[11px] text-rose-100">
+                  {sandboxError.message}
+                </span>
+                {sandboxError.lineno && (
+                  <span className="text-[10px] px-1.5 py-0.5 bg-rose-900/60 rounded border border-rose-800 shrink-0">
+                    第 {sandboxError.lineno} 行
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  onClick={handleAutoFixError}
+                  className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-xs font-semibold shadow transition flex items-center space-x-1"
+                  title="让 AI 定位并尝试修复报错代码"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>⚡ 修复报错</span>
+                </button>
+                <button
+                  onClick={handleSafeFallbackRewrite}
+                  className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded text-xs font-bold shadow transition flex items-center space-x-1"
+                  title="连续报错或画面残缺时，点击彻底抛弃破损代码，让 AI 重新生成一个保证能玩的极简标准版"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-slate-950" />
+                  <span>🛡️ 保底重写稳定版</span>
+                </button>
+                <button
+                  onClick={() => setSandboxError(null)}
+                  className="p-1 text-rose-400 hover:text-rose-200 rounded"
+                  title="忽略此报错"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Sandbox Iframe */}
+          <div
+            className={`flex-1 relative flex items-center justify-center overflow-hidden transition-colors ${
+              isDark ? 'bg-slate-950' : 'bg-slate-100'
+            }`}
+          >
+            {/* Focus Toast Alert */}
+            {showFocusTip && (
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 bg-emerald-950/90 border border-emerald-500/40 text-emerald-200 text-xs px-3.5 py-2 rounded-xl shadow-2xl flex items-center space-x-2 animate-in fade-in slide-in-from-top-2 duration-200 backdrop-blur-md">
+                <Gamepad2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{focusTipText}</span>
+              </div>
+            )}
+
+            {!currentHtml ? (
+              <div className="text-center p-8 space-y-3">
+                <div
+                  className={`w-16 h-16 mx-auto rounded-2xl flex items-center justify-center text-3xl border transition-colors ${
+                    isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-300 shadow-sm'
+                  }`}
+                >
+                  🎮
+                </div>
+                <div>
+                  <h4 className={`text-sm font-semibold ${isDark ? 'text-slate-300' : 'text-slate-800'}`}>
+                    等待生成 Web 工程应用
+                  </h4>
+                  <p className={`text-xs mt-1 max-w-sm ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
+                    在左侧对话框输入想法，AI 生成的代码将自动提取解耦并在沙箱内秒级热渲染。
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <iframe
+                ref={iframeRef}
+                id="live-app-sandbox"
+                sandbox="allow-scripts allow-modals allow-same-origin"
+                className="w-full h-full border-0 bg-white"
+                title="Vibe App Sandbox"
+              />
+            )}
+          </div>
+
+          {/* Console Logs Panel Drawer */}
+          {showConsoleLogs && (
+            <div
+              className={`h-44 border-t flex flex-col shrink-0 z-10 transition-colors ${
+                isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'
+              }`}
+            >
+              <div
+                className={`h-7 border-b px-3 flex items-center justify-between text-xs ${
+                  isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className={`flex items-center space-x-2 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span className={`font-semibold ${isDark ? 'text-slate-300' : 'text-slate-800'}`}>沙箱控制台日志 (Console)</span>
+                  <span className="text-[10px] font-mono">共 {consoleLogs.length} 条</span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    onClick={() => setConsoleLogs([])}
+                    className={`text-[11px] px-1.5 py-0.5 rounded transition ${
+                      isDark ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200'
+                    }`}
+                  >
+                    清空
+                  </button>
+                  <button
+                    onClick={() => setShowConsoleLogs(false)}
+                    className={`p-1 ${isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto p-2 font-mono text-[11px] space-y-1 select-text">
+                {consoleLogs.length === 0 ? (
+                  <div className={`text-center py-4 ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>暂无控制台日志输出</div>
+                ) : (
+                  consoleLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className={`flex items-start space-x-2 leading-relaxed ${
+                        log.level === 'error'
+                          ? 'text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded'
+                          : log.level === 'warn'
+                          ? 'text-amber-500'
+                          : isDark
+                          ? 'text-slate-300'
+                          : 'text-slate-700'
+                      }`}
+                    >
+                      <span className={`shrink-0 text-[10px] ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>{log.time}</span>
+                      <span className="break-all">{log.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Fullscreen Mode Modal */}
+      {isFullscreen && (
+        <div className="fixed inset-0 z-50 bg-slate-950 flex flex-col">
+          <div className="h-10 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+            <span className="text-xs text-slate-300 font-semibold flex items-center space-x-2">
+              <span>⚡ Vibe Coding - 全屏预览运行模式</span>
+            </span>
+            <button
+              onClick={() => setIsFullscreen(false)}
+              className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md transition flex items-center space-x-1"
+            >
+              <Minimize2 className="w-3 h-3" />
+              <span>退出全屏</span>
+            </button>
+          </div>
+          <div className="flex-1 relative bg-white">
+            <iframe
+              ref={fullscreenIframeRef}
+              sandbox="allow-scripts allow-modals allow-same-origin"
+              className="w-full h-full border-0"
+              title="Fullscreen Vibe Sandbox"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Multi-File Source Code & Online Editor Modal */}
+      <SourceCodeEditorModal
+        isOpen={showSourceCode}
+        onClose={() => setShowSourceCode(false)}
+        currentHtml={currentHtml}
+        projectFiles={projectFiles}
+        onApplyCode={handleApplyEditedCode}
+        onExportZip={handleExportZip}
+        onExportHtml={handleExportHtml}
+        isExportingZip={isExportingZip}
+        injectSandboxProbe={injectSandboxProbe}
+        isDark={isDark}
+        projectName={messages.find((m) => m.role === 'user')?.content?.slice(0, 20) || 'vibe-project'}
+      />
+
+      {/* 💡 Troubleshoot Diagnostic Modal */}
+      {showTroubleshoot && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60 shrink-0">
+              <div className="flex items-center space-x-2.5">
+                <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 text-base">
+                  💡
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">为什么生成后，画面没有动静或黑屏？</h3>
+                  <p className="text-[11px] text-slate-400">社团学生常见问题排查与一键优化指引</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowTroubleshoot(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 overflow-y-auto select-text">
+              {/* 核心痛点：气球或动画出现一根根彩色竖条/拉丝重影，或 Restart 没反应 */}
+              <div className="p-4 rounded-xl bg-purple-950/40 border border-purple-500/40 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-purple-300">
+                    <span className="w-5 h-5 rounded-full bg-purple-500/20 text-purple-400 flex items-center justify-center text-[11px] font-mono">
+                      ✦
+                    </span>
+                    <span>为什么气球或动画出现一根根彩色长竖条/拉丝重影，或 Restart 没反应？</span>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setShowTroubleshoot(false);
+                      handleQuickPrompt(
+                        '请修复当前 Canvas 动画代码：1. 在 requestAnimationFrame 动画主循环第一行必须添加清屏重绘背景代码：ctx.fillStyle = "#090d16"; ctx.fillRect(0, 0, canvas.width, canvas.height); 彻底杜绝残影拉丝；2. 气球生成节奏控制在每 50 帧生成 1 个（同屏保持 6~10 个），具有圆润椭圆造型与高光质感，戳破时立即从数组移除并播放 window.playSfx("pop") 伴随彩色爆裂粒子；3. 重新开始函数必须明确绑定到 window.restart = function() { ... }，确保点击 100% 灵敏重新开局！'
+                      );
+                    }}
+                    className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded text-xs flex items-center space-x-1 shadow transition"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>一键修复拉丝与重开</span>
+                  </button>
+                </div>
+                <div className="text-xs text-purple-100/90 leading-relaxed space-y-1.5 pl-7">
+                  <p>
+                    <strong>【原因 1：Canvas 动画主循环漏写清屏】</strong>：
+                    小游戏在向上移动气球或物体时，若在每帧循环中漏写了 <code className="bg-purple-900/60 px-1 py-0.5 rounded text-purple-200">ctx.clearRect(...)</code> 或 <code className="bg-purple-900/60 px-1 py-0.5 rounded text-purple-200">ctx.fillRect(...)</code> 重绘背景，上一帧画出的圆点就会一直停留在屏幕上，导致气球升起时像“涂抹油漆”一样拉成一根根丑陋的实心彩色竖条！
+                  </p>
+                  <p>
+                    <strong>【原因 2：Restart 函数作用域被锁在局部闭包】</strong>：
+                    HTML 按钮的 <code className="bg-purple-900/60 px-1 py-0.5 rounded text-purple-200">onclick=&quot;restart()&quot;</code> 只能调用全局 <code className="bg-purple-900/60 px-1 py-0.5 rounded text-purple-200">window.restart</code>。如果模型将函数写在局部函数内，点击就会报错未定义或无反应。
+                  </p>
+                </div>
+                <div className="pl-7 pt-1 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => {
+                      setShowTroubleshoot(false);
+                      handleQuickPrompt(
+                        '请修复当前代码：1. 在 requestAnimationFrame 动画循环每一帧第一行必须清屏重绘背景：ctx.fillStyle = "#090d16"; ctx.fillRect(0, 0, canvas.width, canvas.height); 杜绝残影拉丝；2. 气球生成节奏控制在每 50 帧 1 个（同屏 6~10 个），戳破时调用 window.playSfx("pop") 并爆裂彩色粒子；3. 重新开始函数必须明确暴露到全局 window.restart，确保点击立即重开！'
+                      );
+                    }}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/40 transition flex items-center space-x-1.5 font-bold"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                    <span>👉 让 AI 补齐 Canvas 每一帧清屏重绘，修复 Restart 按钮响应</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 核心痛点：经过几次修复代码后，画面还是不正常或残缺 */}
+              <div className="p-4 rounded-xl bg-rose-950/40 border border-rose-500/40 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-rose-300">
+                    <span className="w-5 h-5 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center text-[11px] font-mono">
+                      !
+                    </span>
+                    <span>为什么连续修复代码后，画面还是黑屏/残缺或反复报错？</span>
+                  </div>
+                  <button
+                    onClick={handleSafeFallbackRewrite}
+                    className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded text-xs flex items-center space-x-1 shadow transition"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>保底重写稳定版</span>
+                  </button>
+                </div>
+                <div className="text-xs text-rose-100/90 leading-relaxed space-y-1.5 pl-7">
+                  <p>
+                    <strong>【原因真相】AI 陷入了“修修补补”的局部死循环：</strong>
+                    大模型在尝试微修某一行报错（如 <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-200">updateGame is not defined</code>）时，容易只写一个空的伪函数，却不小心删减了敌机生成、战机移动和游戏主循环，导致虽然不弹红字了，但画面却原地静止卡死！
+                  </p>
+                  <p className="text-slate-300">
+                    <strong>学生应对指南（黄金法则：可运行高于一切，宁简勿崩）：</strong>
+                    <br />
+                    1. <strong>不要在破损代码上继续修</strong>：点击下方【🛡️ 抛弃报错·保底重写稳定版】，让 AI 抛弃历史破损代码，从零输出一个极简、100% 能跑的标准版！
+                    <br />
+                    2. <strong>新建项目重启上下文</strong>：点击左上角【🗑️ 新建项目】，清空积累的历史报错干扰，重新让 AI 生成；
+                    <br />
+                    3. <strong>分步迭代法</strong>：先让最简单的“战机移动+发射”跑起来；跑通后再发消息让 AI 逐步增加“敌机、爆炸、计分”。
+                  </p>
+                </div>
+                <div className="pl-7 pt-1 flex flex-wrap gap-2">
+                  <button
+                    onClick={handleSafeFallbackRewrite}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 transition flex items-center space-x-1.5 font-bold"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                    <span>👉 抛弃刚才报错的代码，保底重写一个稳定版（保证可玩）</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 核心问题：点了“开始游戏”为什么没反应？ */}
+              <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/40 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-amber-300">
+                    <span className="w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center text-[11px] font-mono">
+                      ★
+                    </span>
+                    <span>为什么点了画面中央的【开始游戏】没有反应？（学生常见）</span>
+                  </div>
+                  <button
+                    onClick={() => {
+                      handleFocusSandbox();
+                      setShowTroubleshoot(false);
+                    }}
+                    className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded text-xs flex items-center space-x-1 shadow transition"
+                  >
+                    <Gamepad2 className="w-3.5 h-3.5" />
+                    <span>立即按键开局</span>
+                  </button>
+                </div>
+                <div className="text-xs text-amber-100/90 leading-relaxed space-y-1.5 pl-7">
+                  <p>
+                    <strong>【原因真相】Canvas 画布上的“假按钮”：</strong>
+                    大模型是用 2D 画笔把【▶ 开始游戏 / START】图案画在画布像素上的，有时候模型漏写了鼠标点击位置判断，但它的底层脚本其实在等待你按下
+                    <strong className="text-white underline mx-1">键盘【空格键】(Space)</strong> 或 
+                    <strong className="text-white underline mx-1">【Enter 回车键】</strong>！
+                  </p>
+                  <p className="text-slate-300">
+                    <strong>学生现场解决 3 招：</strong>
+                    <br />
+                    1. <strong>最快解法</strong>：鼠标在右侧画面点一下激活焦点，直接按一下键盘的<span className="text-emerald-300 font-bold mx-1">【空格键】</span>或<span className="text-emerald-300 font-bold mx-1">【Enter 键】</span>，游戏通常会立刻开局！
+                    <br />
+                    2. <strong>AI 一键重构</strong>：点击下方快捷指令，让 AI 把按钮改用真实的网页按钮，或者支持“点击屏幕任意处开局”：
+                  </p>
+                </div>
+                <div className="pl-7 pt-1 flex flex-wrap gap-2">
+                  <button
+                    onClick={() =>
+                      handleQuickPrompt(
+                        '刚才画面上的【开始游戏】按钮点击没有反应。请改用真实的 HTML <button> 元素居中覆盖在画布上方（绝对定位 z-index: 20），或者让【点击画面任意位置 / 触屏任意处 / 按空格键】都能直接开始游戏，并确保战机支持鼠标拖拽移动！'
+                      )
+                    }
+                    className="text-xs px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 transition flex items-center space-x-1.5 font-medium"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-amber-400" />
+                    <span>👉 让 AI 改用真实 HTML 按钮 / 点击任意处开局</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 原因 1 */}
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/90 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-semibold text-emerald-300">
+                    <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-[11px] font-mono">
+                      1
+                    </span>
+                    <span>键盘按键未激活（焦点停留在左侧对话框）</span>
+                  </div>
+                  <button
+                    onClick={() => {
+                      handleFocusSandbox();
+                      setShowTroubleshoot(false);
+                    }}
+                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-medium flex items-center space-x-1 shadow transition"
+                  >
+                    <Gamepad2 className="w-3.5 h-3.5" />
+                    <span>激活键盘焦点</span>
+                  </button>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed pl-7">
+                  刚才在左侧输入文字后，浏览器的光标焦点停留在输入框上。右侧游戏收不到{' '}
+                  <code className="bg-slate-800 px-1 py-0.5 rounded text-emerald-300 font-mono text-[11px]">
+                    keydown
+                  </code>{' '}
+                  按键。
+                  <br />
+                  <strong className="text-slate-200">解决办法：</strong>
+                  只需在右侧画面黑框内<strong>点击一下鼠标</strong>，或点击右上角【🎮 激活按键】，然后试着按空格或左右键！
+                </p>
+              </div>
+
+              {/* 原因 2 */}
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/90 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-semibold text-purple-300">
+                    <span className="w-5 h-5 rounded-full bg-purple-500/20 text-purple-400 flex items-center justify-center text-[11px] font-mono">
+                      2
+                    </span>
+                    <span>改为鼠标直接拖拽或触屏控制（手感更爽）</span>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed pl-7">
+                  在电脑机房或手机上，鼠标滑动跟随或触屏拖拽比键盘更丝滑，也无需担心按键失焦问题。
+                </p>
+                <div className="pl-7 pt-1">
+                  <button
+                    onClick={() =>
+                      handleQuickPrompt(
+                        '请优化操作方式：让战机自动连续射击，鼠标光标在画面内滑动时战机直接丝滑跟随移动，手机触屏手指拖动战机，体验更流畅！'
+                      )
+                    }
+                    className="text-xs px-3 py-1.5 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border border-purple-500/30 transition flex items-center space-x-1.5"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-purple-400" />
+                    <span>👉 让战机自动开火，鼠标直接拖拽移动</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 原因 3 */}
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/90 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-semibold text-rose-300">
+                    <span className="w-5 h-5 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center text-[11px] font-mono">
+                      3
+                    </span>
+                    <span>代码可能在沙箱内部产生了 JavaScript 报错</span>
+                  </div>
+                  {sandboxError && (
+                    <button
+                      onClick={() => {
+                        setShowTroubleshoot(false);
+                        handleAutoFixError();
+                      }}
+                      className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-xs font-medium flex items-center space-x-1 shadow"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      <span>让 AI 修复此报错</span>
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed pl-7">
+                  {sandboxError ? (
+                    <span className="text-rose-300 font-mono text-[11px]">
+                      已捕获报错: {sandboxError.message}
+                    </span>
+                  ) : (
+                    '当前沙箱未检测到致命报错。您可以点击右上角【日志】按钮查看内部详细输出。'
+                  )}
+                </p>
+                <div className="pl-7 pt-1">
+                  <button
+                    onClick={() =>
+                      handleQuickPrompt(
+                        '请彻底重写一个画面极具吸引力、带华丽星空背景、开局立即自动进入战斗且自适应窗口大小的星际飞机大战单文件 HTML 应用！'
+                      )
+                    }
+                    className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center space-x-1.5"
+                  >
+                    <span>🔄 让 AI 导师重新完整生成标准版</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-950/80 border-t border-slate-800 flex items-center justify-between shrink-0">
+              <span className="text-xs text-slate-500">
+                氛围编程（Vibe Coding）：边看边玩，自然语言持续对话调优
+              </span>
+              <button
+                onClick={() => setShowTroubleshoot(false)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg transition"
+              >
+                我知道了
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Upload Project Modal */}
+      <UploadProjectModal
+        isOpen={showUploadModal}
+        onClose={() => setShowUploadModal(false)}
+        currentCode={currentHtml}
+        theme={theme}
+        onSuccess={handleProjectUploaded}
+      />
+
+      {/* Project Showcase Gallery Modal */}
+      <ProjectGalleryModal
+        isOpen={showGalleryModal}
+        onClose={() => setShowGalleryModal(false)}
+        theme={theme}
+        initialTab={galleryInitialTab}
+        onLoadProject={handleLoadProjectFromGallery}
+        onRemixProject={handleRemixProjectFromGallery}
+      />
+    </div>
+  );
+}

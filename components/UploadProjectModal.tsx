@@ -1,0 +1,364 @@
+'use client';
+
+import React, { useState, useEffect } from 'react';
+import {
+  X,
+  CloudUpload,
+  Sparkles,
+  CheckCircle2,
+  AlertCircle,
+  Gamepad2,
+  Wrench,
+  Palette,
+  Music,
+  FolderPlus,
+} from 'lucide-react';
+
+interface UploadProjectModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  code?: string;
+  currentCode?: string;
+  defaultTitle?: string;
+  theme: 'dark' | 'light';
+  onUploaded?: (project: any) => void;
+  onSuccess?: (project: any) => void;
+}
+
+export default function UploadProjectModal({
+  isOpen,
+  onClose,
+  code,
+  currentCode,
+  defaultTitle = '',
+  theme,
+  onUploaded,
+  onSuccess,
+}: UploadProjectModalProps) {
+  const finalCode = code || currentCode || '';
+  const [authorName, setAuthorName] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('vibe_author_name') || '';
+    }
+    return '';
+  });
+  const [authorId, setAuthorId] = useState(() => {
+    if (typeof window !== 'undefined') {
+      let storedId = localStorage.getItem('vibe_author_id');
+      if (!storedId) {
+        storedId = 'stu_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36);
+        localStorage.setItem('vibe_author_id', storedId);
+      }
+      return storedId;
+    }
+    return '';
+  });
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<'game' | 'tool' | 'art' | 'music' | 'other'>('game');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [successProj, setSuccessProj] = useState<any>(null);
+
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setSuccessProj(null);
+      setErrorMsg('');
+      if (defaultTitle) {
+        setTitle(defaultTitle);
+      } else {
+        // Auto-detect title from code
+        const titleMatch = finalCode.match(/<title>([^<]+)<\/title>/i);
+        if (titleMatch && titleMatch[1]) {
+          setTitle(titleMatch[1].trim());
+        } else {
+          setTitle('我的氛围编程作品');
+        }
+      }
+
+      // Auto-detect category
+      if (finalCode.includes('AudioContext') || finalCode.includes('oscillator') || finalCode.includes('琴') || finalCode.includes('音')) {
+        setCategory('music');
+      } else if (finalCode.includes('game') || finalCode.includes('score') || finalCode.includes('得分') || finalCode.includes('气球') || finalCode.includes('战机') || finalCode.includes('弹球')) {
+        setCategory('game');
+      } else if (finalCode.includes('draw') || finalCode.includes('画') || finalCode.includes('canvas') || finalCode.includes('hsl')) {
+        setCategory('art');
+      } else {
+        setCategory('game');
+      }
+    }
+  }
+
+  if (!isOpen) return null;
+
+  const lineCount = finalCode ? finalCode.split('\n').length : 0;
+  const kbSize = (new Blob([finalCode]).size / 1024).toFixed(1);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      setErrorMsg('请填写作品名称');
+      return;
+    }
+    if (!authorName.trim()) {
+      setErrorMsg('请填写作者署名（姓名或班级，方便同学交流）');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMsg('');
+
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('vibe_author_name', authorName.trim());
+      }
+
+      const res = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim(),
+          description: description.trim(),
+          author: authorName.trim(),
+          authorId: authorId || 'anonymous',
+          code: finalCode,
+          category: category,
+          tags: [
+            category === 'game' ? '小游戏' : category === 'art' ? '视觉艺术' : category === 'music' ? '互动乐器' : '实用工具',
+            '单文件HTML',
+          ],
+        }),
+      });
+
+      const data = await res.json();
+      if (data.success && data.project) {
+        setSuccessProj(data.project);
+        onUploaded?.(data.project);
+        onSuccess?.(data.project);
+      } else {
+        setErrorMsg(data.error || '上传失败，请重试');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || '网络连接异常');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const isDark = theme === 'dark';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
+      <div
+        className={`w-full max-w-lg rounded-2xl border shadow-2xl overflow-hidden flex flex-col transition-all ${
+          isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        {/* Header */}
+        <div
+          className={`px-5 py-4 border-b flex items-center justify-between ${
+            isDark ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'
+          }`}
+        >
+          <div className="flex items-center space-x-2.5">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500">
+              <CloudUpload className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold flex items-center space-x-1.5">
+                <span>上传作品到社团服务器</span>
+                <span className="text-[10px] bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 px-1.5 py-0.2 rounded font-mono">
+                  公开展出
+                </span>
+              </h3>
+              <p className="text-[11px] opacity-70">
+                上传后将收录进作品共享广场，同学和老师均可在线浏览试玩
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className={`p-1.5 rounded-lg transition ${
+              isDark ? 'text-slate-400 hover:text-white hover:bg-slate-800' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-200'
+            }`}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Content */}
+        {successProj ? (
+          <div className="p-6 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500">
+              <CheckCircle2 className="w-7 h-7" />
+            </div>
+            <div className="space-y-1">
+              <h4 className="text-base font-bold text-emerald-500">🎉 作品上传成功！</h4>
+              <p className="text-xs opacity-80">
+                《{successProj.title}》已成功保存至服务器，所有人现在均可在【作品广场】中体验试玩！
+              </p>
+            </div>
+
+            <div
+              className={`p-3 rounded-xl border text-xs text-left font-mono space-y-1 ${
+                isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <div>作品编号: <span className="text-emerald-500">{successProj.id}</span></div>
+              <div>作者署名: <span className="font-semibold">{successProj.author}</span></div>
+              <div>分类标签: <span>{successProj.category}</span> · {lineCount} 行代码</div>
+            </div>
+
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <button
+                onClick={onClose}
+                className="px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow transition"
+              >
+                好的，继续创作
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-5 space-y-4">
+            {errorMsg && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-500 flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  作品名称 <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="例如：欢乐戳气球、霓虹画板"
+                  maxLength={50}
+                  required
+                  className={`w-full px-3 py-2 text-xs rounded-xl border transition outline-none ${
+                    isDark
+                      ? 'bg-slate-950 border-slate-800 focus:border-emerald-500 text-white'
+                      : 'bg-slate-50 border-slate-300 focus:border-emerald-600 text-slate-900'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  作者署名 <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={authorName}
+                  onChange={(e) => setAuthorName(e.target.value)}
+                  placeholder="例如：高二(1)班 张同学"
+                  maxLength={30}
+                  required
+                  className={`w-full px-3 py-2 text-xs rounded-xl border transition outline-none ${
+                    isDark
+                      ? 'bg-slate-950 border-slate-800 focus:border-emerald-500 text-white'
+                      : 'bg-slate-50 border-slate-300 focus:border-emerald-600 text-slate-900'
+                  }`}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">作品分类</label>
+              <div className="grid grid-cols-4 gap-2">
+                {[
+                  { id: 'game', label: '游戏互动', icon: Gamepad2 },
+                  { id: 'art', label: '视觉艺术', icon: Palette },
+                  { id: 'music', label: '声音音乐', icon: Music },
+                  { id: 'tool', label: '实用工具', icon: Wrench },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  const isSelected = category === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setCategory(item.id as any)}
+                      className={`py-2 px-2 rounded-xl text-xs font-medium border flex flex-col items-center gap-1 transition ${
+                        isSelected
+                          ? 'bg-emerald-500/10 border-emerald-500 text-emerald-500 font-bold shadow-sm'
+                          : isDark
+                          ? 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                玩法亮点与说明 <span className="text-[10px] opacity-60 font-normal">(选填)</span>
+              </label>
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="介绍一下这个作品的玩法技巧或设计巧思..."
+                rows={2}
+                maxLength={300}
+                className={`w-full px-3 py-2 text-xs rounded-xl border transition outline-none resize-none ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-800 focus:border-emerald-500 text-white'
+                    : 'bg-slate-50 border-slate-300 focus:border-emerald-600 text-slate-900'
+                }`}
+              />
+            </div>
+
+            {/* Code summary badge */}
+            <div
+              className={`p-2.5 rounded-xl border text-[11px] flex items-center justify-between ${
+                isDark ? 'bg-slate-950/60 border-slate-800 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-600'
+              }`}
+            >
+              <div className="flex items-center space-x-2">
+                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                <span>代码规格: 模块化工程代码</span>
+              </div>
+              <div className="font-mono space-x-2">
+                <span>{lineCount} 行</span>
+                <span>·</span>
+                <span>{kbSize} KB</span>
+              </div>
+            </div>
+
+            {/* Footer buttons */}
+            <div className="flex items-center justify-end space-x-2 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className={`px-4 py-2 text-xs font-medium rounded-xl border transition ${
+                  isDark ? 'border-slate-800 hover:bg-slate-800 text-slate-300' : 'border-slate-300 hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl shadow transition flex items-center space-x-1.5"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                <span>{isSubmitting ? '上传发布中...' : '确认发布作品'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

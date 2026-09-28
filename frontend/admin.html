@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vibe Coding - 教师后台管理控制台</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <!-- QRCode.js CDN for mobile access generation -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              500: '#10b981',
+              600: '#059669',
+            }
+          }
+        }
+      }
+    }
+  </script>
+</head>
+<body class="h-full bg-slate-900 text-slate-100 font-sans antialiased overflow-y-auto">
+  <div id="app" class="min-h-full flex flex-col">
+    <!-- Navbar -->
+    <header class="h-14 bg-slate-950 border-b border-slate-800 px-6 flex items-center justify-between shrink-0">
+      <div class="flex items-center space-x-3">
+        <a href="/" class="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold hover:bg-emerald-500/30 transition">
+          ⚡
+        </a>
+        <div>
+          <h1 class="text-sm font-semibold text-white">Vibe Coding 教师管理后台</h1>
+          <p class="text-[11px] text-slate-400">大模型参数热生效 · 局域网接入管理 · 50人高并发配置</p>
+        </div>
+      </div>
+
+      <div class="flex items-center space-x-3 text-xs">
+        <a href="/" class="px-3 py-1.5 text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 transition flex items-center space-x-1">
+          <span>← 返回学生工作台</span>
+        </a>
+        <button
+          v-if="isLoggedIn"
+          @click="logout"
+          class="px-3 py-1.5 text-rose-300 hover:text-rose-200 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 rounded-lg transition"
+        >
+          退出登录
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 space-y-6">
+      <!-- Login Card (Shown if not logged in) -->
+      <div v-if="!isLoggedIn" class="max-w-md mx-auto mt-12 bg-slate-950 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
+        <div class="text-center space-y-1">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-2xl text-amber-400">
+            🔐
+          </div>
+          <h2 class="text-lg font-bold text-white">教师管理员登录</h2>
+          <p class="text-xs text-slate-400">请输入教师机默认管理账号及密码</p>
+        </div>
+
+        <form @submit.prevent="login" class="space-y-4">
+          <div>
+            <label class="block text-xs font-medium text-slate-300 mb-1">管理员账号</label>
+            <input
+              v-model="loginForm.username"
+              type="text"
+              required
+              placeholder="默认: admin"
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-medium text-slate-300 mb-1">管理员密码</label>
+            <input
+              v-model="loginForm.password"
+              type="password"
+              required
+              placeholder="默认: admin123"
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div v-if="loginError" class="text-xs text-rose-400 bg-rose-500/10 p-2.5 rounded-lg border border-rose-500/20">
+            {{ loginError }}
+          </div>
+
+          <button
+            type="submit"
+            :disabled="loginLoading"
+            class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold rounded-xl text-sm transition shadow-lg shadow-emerald-900/20"
+          >
+            {{ loginLoading ? '正在验证...' : '登 录' }}
+          </button>
+        </form>
+
+        <div class="text-[11px] text-slate-500 text-center bg-slate-900/50 p-2.5 rounded-lg">
+          提示：初次部署默认账密为 <code>admin</code> / <code>admin123</code>
+        </div>
+      </div>
+
+      <!-- Logged-in Dashboard -->
+      <div v-else class="space-y-6">
+        <!-- Tabs -->
+        <div class="flex border-b border-slate-800 space-x-4">
+          <button
+            @click="activeTab = 'config'"
+            :class="activeTab === 'config' ? 'border-emerald-500 text-emerald-400 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'"
+            class="pb-3 border-b-2 text-sm transition flex items-center space-x-1.5"
+          >
+            <span>⚙️ 大模型动态配置</span>
+          </button>
+          <button
+            @click="activeTab = 'network'"
+            :class="activeTab === 'network' ? 'border-emerald-500 text-emerald-400 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'"
+            class="pb-3 border-b-2 text-sm transition flex items-center space-x-1.5"
+          >
+            <span>📡 局域网学生接入 (50人并发)</span>
+          </button>
+          <button
+            @click="activeTab = 'docker'"
+            :class="activeTab === 'docker' ? 'border-emerald-500 text-emerald-400 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'"
+            class="pb-3 border-b-2 text-sm transition flex items-center space-x-1.5"
+          >
+            <span>🐳 Docker 部署说明</span>
+          </button>
+        </div>
+
+        <!-- Tab 1: Model Configuration -->
+        <div v-if="activeTab === 'config'" class="bg-slate-950 border border-slate-800 rounded-2xl p-6 space-y-6">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-base font-bold text-white">大模型服务热配置</h3>
+              <p class="text-xs text-slate-400">修改后立即在内存与持久化文件中同步生效，无需重启 Docker 容器</p>
+            </div>
+            <div class="flex items-center space-x-2">
+              <button
+                @click="testConnection"
+                :disabled="testingConnection"
+                class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center space-x-1"
+              >
+                <span>{{ testingConnection ? '测试中...' : '🔌 测试大模型连接' }}</span>
+              </button>
+              <button
+                @click="saveConfig"
+                :disabled="savingConfig"
+                class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition shadow flex items-center space-x-1"
+              >
+                <span>{{ savingConfig ? '保存中...' : '💾 保存并立即生效' }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Connection Test Feedback -->
+          <div
+            v-if="testResult"
+            :class="testResult.success ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-rose-500/10 border-rose-500/30 text-rose-300'"
+            class="p-3 rounded-xl border text-xs flex items-start space-x-2"
+          >
+            <span class="text-sm">{{ testResult.success ? '✅' : '❌' }}</span>
+            <div class="flex-1 whitespace-pre-wrap break-all">{{ testResult.message }}</div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">
+                API Base URL (OpenAI 兼容端点)
+              </label>
+              <input
+                v-model="config.base_url"
+                type="text"
+                class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-emerald-500 font-mono"
+              />
+              <p class="text-[11px] text-slate-500 mt-1">智谱AI默认: <code>https://open.bigmodel.cn/api/paas/v4/</code></p>
+            </div>
+
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">
+                Model Name (模型名称)
+              </label>
+              <input
+                v-model="config.model_name"
+                type="text"
+                class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-emerald-500 font-mono"
+              />
+              <p class="text-[11px] text-slate-500 mt-1">推荐轻量高性能: <code>glm-4-flash</code>（响应快、免费额度高）</p>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="block text-xs font-medium text-slate-300">
+                API Key（教师机安全隔离，学生端无法查看）
+              </label>
+              <button
+                type="button"
+                @click="showApiKey = !showApiKey"
+                class="text-[11px] text-emerald-400 hover:underline"
+              >
+                {{ showApiKey ? '隐藏' : '显示完整 Key' }}
+              </button>
+            </div>
+            <input
+              v-model="config.api_key"
+              :type="showApiKey ? 'text' : 'password'"
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-emerald-500 font-mono"
+            />
+            <p class="text-[11px] text-slate-500 mt-1">API Key 仅存于教师机后端，前端通过后端全异步代理，杜绝学生盗取泄露。</p>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="block text-xs font-medium text-slate-300">
+                System Prompt 系统提示词（指导模型输出单文件 HTML 应用）
+              </label>
+              <button
+                type="button"
+                @click="resetSystemPrompt"
+                class="text-[11px] text-slate-400 hover:text-emerald-400 transition"
+              >
+                恢复推荐预设
+              </button>
+            </div>
+            <textarea
+              v-model="config.system_prompt"
+              rows="7"
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 font-mono leading-relaxed"
+            ></textarea>
+            <p class="text-[11px] text-slate-500 mt-1">提示：系统词中已配置严格的单文件 HTML 约束、避免无效相对路径、以及使用 CDN 资源规范。</p>
+          </div>
+        </div>
+
+        <!-- Tab 2: LAN Access & 50-Student Concurrency -->
+        <div v-if="activeTab === 'network'" class="bg-slate-950 border border-slate-800 rounded-2xl p-6 space-y-6">
+          <div>
+            <h3 class="text-base font-bold text-white">局域网学生接入配置与二维码</h3>
+            <p class="text-xs text-slate-400">社团课开始时，让学生手机连接机房同一 Wi-Fi，扫码即可直接开始 Vibe Coding</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+            <!-- Left: Step-by-Step for Windows 10 -->
+            <div class="space-y-4 text-xs text-slate-300">
+              <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div class="font-bold text-emerald-400 flex items-center space-x-1.5">
+                  <span>第一步：在教师机（Windows 10）查看本机局域网 IP</span>
+                </div>
+                <ol class="list-decimal list-inside space-y-1 text-slate-400 leading-relaxed">
+                  <li>按下键盘组合键 <kbd class="px-1.5 py-0.5 bg-slate-800 text-white rounded text-[11px]">Win + R</kbd> 打开“运行”窗口。</li>
+                  <li>输入 <code class="text-emerald-300">cmd</code> 并按回车进入命令提示符。</li>
+                  <li>在黑底窗口中输入命令：<code class="text-emerald-300 font-bold">ipconfig</code> 并按回车。</li>
+                  <li>找到“无线局域网适配器 WLAN”或“以太网适配器”下的 <strong class="text-white">IPv4 地址</strong>（例如：<code>192.168.1.108</code> 或 <code>10.0.0.5</code>）。</li>
+                </ol>
+              </div>
+
+              <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div class="font-bold text-emerald-400 flex items-center space-x-1.5">
+                  <span>第二步：确认接入端口与地址</span>
+                </div>
+                <div>
+                  <label class="block text-slate-400 mb-1">教师机 IP 地址（填入后自动刷新右侧二维码）：</label>
+                  <div class="flex items-center space-x-2">
+                    <input
+                      v-model="teacherIp"
+                      @input="updateQrCode"
+                      type="text"
+                      placeholder="例如: 192.168.1.108"
+                      class="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-white font-mono"
+                    />
+                    <input
+                      v-model="serverPort"
+                      @input="updateQrCode"
+                      type="text"
+                      placeholder="8000"
+                      class="w-20 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-white font-mono text-center"
+                    />
+                  </div>
+                </div>
+                <div class="text-[11px] text-slate-500 pt-1">
+                  学生端完整访问地址：<a :href="studentAccessUrl" target="_blank" class="text-emerald-400 underline font-mono">{{ studentAccessUrl }}</a>
+                </div>
+              </div>
+
+              <div class="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 text-amber-300 space-y-1">
+                <div class="font-semibold flex items-center space-x-1">
+                  <span>⚠️ Windows 10 防火墙注意：</span>
+                </div>
+                <p class="text-[11px] leading-relaxed text-amber-200/90">
+                  若学生手机或机房电脑无法加载页面，通常是 Windows 杀毒软件/防火墙拦截了 8000 端口。可在 Windows 防火墙入站规则中允许端口 8000，或在社团授课期间临时将当前专用网络防火墙关闭。
+                </p>
+              </div>
+            </div>
+
+            <!-- Right: Dynamic QR Code Box -->
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col items-center justify-center text-center space-y-4">
+              <div class="font-bold text-white text-sm">📱 学生手机扫码即入</div>
+              <div class="bg-white p-3 rounded-2xl shadow-xl border border-slate-200">
+                <canvas ref="qrCanvas" class="w-48 h-48 block"></canvas>
+              </div>
+              <div class="text-xs text-slate-400 space-y-1">
+                <div>打开手机相机或微信/浏览器扫一扫即可进入</div>
+                <div class="text-emerald-400 font-mono text-sm font-semibold select-all">
+                  {{ studentAccessUrl }}
+                </div>
+              </div>
+              <button
+                @click="copyStudentUrl"
+                class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs rounded-xl border border-slate-700 transition flex items-center space-x-1.5"
+              >
+                <span>📋 复制学生接入链接（发到机房群）</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Docker Deployment Guide -->
+        <div v-if="activeTab === 'docker'" class="bg-slate-950 border border-slate-800 rounded-2xl p-6 space-y-4">
+          <div>
+            <h3 class="text-base font-bold text-white">Docker 一键部署规范与架构</h3>
+            <p class="text-xs text-slate-400">已在当前工程中预设完整的 `docker-compose.yml`、`Dockerfile`、`backend/` 与 `frontend/`</p>
+          </div>
+
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs font-mono text-slate-300 space-y-2 overflow-x-auto">
+            <div class="text-emerald-400 font-bold"># 教师机 Windows 10 快速启动（仅需3步）</div>
+            <div><span class="text-slate-500">1. 解压项目到教师机目录，在文件夹内按住 Shift + 鼠标右键，点击“在此处打开 PowerShell 窗口”</span></div>
+            <div class="p-2 bg-slate-950 rounded text-emerald-300">docker-compose up -d</div>
+            <div><span class="text-slate-500">2. 查看容器运行状态</span></div>
+            <div class="p-2 bg-slate-950 rounded text-emerald-300">docker-compose ps</div>
+            <div><span class="text-slate-500">3. 停止或重启服务</span></div>
+            <div class="p-2 bg-slate-950 rounded text-emerald-300">docker-compose down # 停止</div>
+            <div class="p-2 bg-slate-950 rounded text-emerald-300">docker-compose restart # 重启</div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
+              <div class="font-bold text-white mb-1">⚡ 50人并发无阻塞</div>
+              <p class="text-slate-400 leading-relaxed">
+                FastAPI + httpx 全异步协程驱动，大模型流式传输通过非阻塞队列下发，50名学生同时出题生成无压力。
+              </p>
+            </div>
+            <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
+              <div class="font-bold text-white mb-1">🔒 Key 严格隔离</div>
+              <p class="text-slate-400 leading-relaxed">
+                学生端完全不知道大模型 API Key，所有请求打向教师机反向代理，杜绝学生盗取 API Key 风险。
+              </p>
+            </div>
+            <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
+              <div class="font-bold text-white mb-1">💾 配置持久化挂载</div>
+              <p class="text-slate-400 leading-relaxed">
+                通过 Docker Volume 将 <code>config.json</code> 挂载到宿主机，后台改动热更新且容器重启配置永不丢失。
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const { createApp, ref, computed, onMounted, nextTick } = Vue;
+
+    createApp({
+      setup() {
+        const isLoggedIn = ref(false);
+        const loginLoading = ref(false);
+        const loginError = ref('');
+        const loginForm = ref({ username: 'admin', password: '' });
+
+        const activeTab = ref('config');
+        const showApiKey = ref(false);
+        const savingConfig = ref(false);
+        const testingConnection = ref(false);
+        const testResult = ref(null);
+
+        const teacherIp = ref(window.location.hostname === 'localhost' ? '192.168.1.100' : window.location.hostname);
+        const serverPort = ref(window.location.port || '8000');
+        const qrCanvas = ref(null);
+
+        const config = ref({
+          base_url: 'https://open.bigmodel.cn/api/paas/v4/',
+          api_key: '',
+          model_name: 'glm-4-flash',
+          system_prompt: ''
+        });
+
+        const studentAccessUrl = computed(() => {
+          const host = teacherIp.value.trim() || '192.168.1.100';
+          const port = serverPort.value.trim() ? `:${serverPort.value.trim()}` : '';
+          const proto = window.location.protocol;
+          return `${proto}//${host}${port}/`;
+        });
+
+        const updateQrCode = () => {
+          nextTick(() => {
+            if (qrCanvas.value && window.QRCode) {
+              QRCode.toCanvas(qrCanvas.value, studentAccessUrl.value, {
+                width: 190,
+                margin: 1,
+                color: { dark: '#0f172a', light: '#ffffff' }
+              }, (err) => {
+                if (err) console.error(err);
+              });
+            }
+          });
+        };
+
+        const checkToken = async () => {
+          const token = localStorage.getItem('vibe_admin_token');
+          if (!token) {
+            isLoggedIn.value = false;
+            return;
+          }
+          try {
+            const res = await fetch('/api/admin/verify', {
+              headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (res.ok) {
+              isLoggedIn.value = true;
+              fetchAdminConfig();
+            } else {
+              isLoggedIn.value = false;
+            }
+          } catch (e) {
+            isLoggedIn.value = false;
+          }
+        };
+
+        const login = async () => {
+          loginLoading.value = true;
+          loginError.value = '';
+          try {
+            const res = await fetch('/api/admin/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(loginForm.value)
+            });
+            const data = await res.json();
+            if (res.ok && data.token) {
+              localStorage.setItem('vibe_admin_token', data.token);
+              isLoggedIn.value = true;
+              fetchAdminConfig();
+            } else {
+              loginError.value = data.detail || '用户名或密码错误';
+            }
+          } catch (e) {
+            loginError.value = '连接服务器失败: ' + e.message;
+          } finally {
+            loginLoading.value = false;
+          }
+        };
+
+        const logout = () => {
+          localStorage.removeItem('vibe_admin_token');
+          isLoggedIn.value = false;
+        };
+
+        const fetchAdminConfig = async () => {
+          const token = localStorage.getItem('vibe_admin_token');
+          try {
+            const res = await fetch('/api/admin/config', {
+              headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (res.ok) {
+              const data = await res.json();
+              config.value = data;
+              updateQrCode();
+            }
+          } catch (e) {}
+        };
+
+        const saveConfig = async () => {
+          savingConfig.value = true;
+          testResult.value = null;
+          const token = localStorage.getItem('vibe_admin_token');
+          try {
+            const res = await fetch('/api/admin/config', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+              },
+              body: JSON.stringify(config.value)
+            });
+            const data = await res.json();
+            if (res.ok) {
+              testResult.value = { success: true, message: '配置已即时更新保存！学生端请求已无缝切入新参数。' };
+            } else {
+              testResult.value = { success: false, message: data.detail || '保存失败' };
+            }
+          } catch (e) {
+            testResult.value = { success: false, message: '网络错误: ' + e.message };
+          } finally {
+            savingConfig.value = false;
+          }
+        };
+
+        const testConnection = async () => {
+          testingConnection.value = true;
+          testResult.value = null;
+          const token = localStorage.getItem('vibe_admin_token');
+          try {
+            const res = await fetch('/api/admin/test-connection', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+              },
+              body: JSON.stringify({
+                base_url: config.value.base_url,
+                api_key: config.value.api_key,
+                model_name: config.value.model_name
+              })
+            });
+            const data = await res.json();
+            testResult.value = data;
+          } catch (e) {
+            testResult.value = { success: false, message: '测试连接异常: ' + e.message };
+          } finally {
+            testingConnection.value = false;
+          }
+        };
+
+        const resetSystemPrompt = () => {
+          config.value.system_prompt = `你是一个资深的前端架构师和高中编程社团导师。学生正在使用自然语言进行“氛围编程（Vibe Coding）”。\n请根据学生的描述或修改指令，编写高品质、开箱即用、可直接在浏览器运行的单文件 HTML 应用。\n\n【严格输出规范】\n1. 必须且只能输出一个完整的单文件 HTML 代码（必须包含标准完整的 <!DOCTYPE html>、<html>、<head>、<style>、<body>、<script> 标签）。\n2. 所有的 CSS 样式必须内嵌在 <style> 中，所有 JavaScript 逻辑内嵌在 <script> 中。\n3. 禁止引用本地相对/绝对路径文件（如 ./image.png、/music.mp3）。如需样式框架，允许使用 CDN（如 Tailwind CSS CDN: <script src="https://cdn.tailwindcss.com"></script>），音效可使用 Web Audio API 合成，图标可使用内置 SVG 或 Canvas 绘制。\n4. 界面要求视觉高级、美观大气、排版考究，完美兼容 PC 端与手机端触屏。\n5. 在输出中，请务必用标准 Markdown 代码块包裹 HTML 代码，格式为：\n\`\`\`html\n<!DOCTYPE html>\n...\n</html>\n\`\`\`\n6. 在代码块前后附上富有鼓励性的简短说明（设计亮点、按键玩法提示等）。`;
+        };
+
+        const copyStudentUrl = async () => {
+          try {
+            await navigator.clipboard.writeText(studentAccessUrl.value);
+            alert('已成功复制学生接入链接到剪贴板！');
+          } catch (e) {
+            alert('请手动复制: ' + studentAccessUrl.value);
+          }
+        };
+
+        onMounted(() => {
+          checkToken();
+          setTimeout(updateQrCode, 400);
+        });
+
+        return {
+          isLoggedIn,
+          loginLoading,
+          loginError,
+          loginForm,
+          activeTab,
+          showApiKey,
+          savingConfig,
+          testingConnection,
+          testResult,
+          teacherIp,
+          serverPort,
+          qrCanvas,
+          config,
+          studentAccessUrl,
+          login,
+          logout,
+          saveConfig,
+          testConnection,
+          resetSystemPrompt,
+          updateQrCode,
+          copyStudentUrl
+        };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

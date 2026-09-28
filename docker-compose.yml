@@ -1,0 +1,30 @@
+version: '3.8'
+
+services:
+  vibe-coding:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vibe-coding-club
+    restart: always
+    ports:
+      # 将容器的 3000 端口映射至教师宿主机 7847 端口，供机房局域网电脑与手机访问
+      # 显式绑定 0.0.0.0，确保局域网可达（而非仅本机回环）
+      - "0.0.0.0:7847:3000"
+    volumes:
+      # 挂载 config.json 配置文件，确保后台修改 API Key 或 Prompt 后，容器重启不丢失
+      - ./config.json:/app/config.json
+    networks:
+      - vibecode-net
+    environment:
+      - HOSTNAME=0.0.0.0
+      - PORT=3000
+      - JWT_SECRET=vibe-coding-club-secret-key-2026
+
+networks:
+  # MTU 1400 专用桥接网络：规避 Docker Desktop(WSL2) 默认 1500 MTU 转发路径
+  # 在局域网环境下“小包通、大包丢”(PMTUD 黑洞)导致学生机 CSS/JS 挂起的问题
+  vibecode-net:
+    driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: "1400"
