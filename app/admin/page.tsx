@@ -176,6 +176,7 @@ export default function AdminPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<'unknown' | 'checking' | 'ok' | 'missing_key' | 'error'>('unknown');
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
   const [configLoadError, setConfigLoadError] = useState<string | null>(null);
 
@@ -197,6 +198,55 @@ export default function AdminPage() {
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const studentAccessUrl = `http://${teacherIp.trim() || '192.168.1.108'}:${serverPort.trim() || '8000'}/`;
+
+  const runConnectionCheck = useCallback(
+    async (
+      targetCfg: { base_url: string; api_key: string; model_name: string },
+      tokenOverride?: string
+    ): Promise<{ success: boolean; message: string }> => {
+      const token = tokenOverride || (typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null);
+      if (!targetCfg.api_key || !targetCfg.api_key.trim()) {
+        const resObj = {
+          success: false,
+          message:
+            '当前未配置有效的 API Key。即使是免费的 glm-4-flash 模型，也需要在智谱开放平台免费创建个人 API Key 并填入下方。',
+        };
+        setConnectionStatus('missing_key');
+        setTestResult(resObj);
+        return resObj;
+      }
+
+      setConnectionStatus('checking');
+      try {
+        const res = await fetch('/api/admin/test-connection', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            base_url: targetCfg.base_url,
+            api_key: targetCfg.api_key,
+            model_name: targetCfg.model_name,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          setConnectionStatus('ok');
+        } else {
+          setConnectionStatus('error');
+        }
+        setTestResult(data);
+        return data;
+      } catch (err: any) {
+        const resObj = { success: false, message: '测试异常: ' + (err?.message || '网络异常') };
+        setConnectionStatus('error');
+        setTestResult(resObj);
+        return resObj;
+      }
+    },
+    []
+  );
 
   const loadConfig = useCallback(async (tokenOverride?: string): Promise<boolean> => {
     const token = tokenOverride || (typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null);
@@ -224,6 +274,25 @@ export default function AdminPage() {
             }
             setConfigLoadError(null);
             setIsLoadingConfig(false);
+
+            if (!data.api_key || !String(data.api_key).trim() || data.is_expired_demo_key) {
+              setConnectionStatus('missing_key');
+              setTestResult({
+                success: false,
+                message: data.is_expired_demo_key
+                  ? '检测到系统仍为已失效的内置示例 API Key（触发 401 / Code 1000: 身份验证失败）。请替换为您的有效 API Key 并点击保存。'
+                  : '尚未配置 API Key。即使是免费的 glm-4-flash 模型，也请填写您在智谱开放平台申请的有效 API Key。',
+              });
+            } else {
+              runConnectionCheck(
+                {
+                  base_url: data.base_url || 'https://open.bigmodel.cn/api/paas/v4/',
+                  api_key: data.api_key,
+                  model_name: data.model_name || 'glm-4-flash',
+                },
+                token
+              );
+            }
             return true;
           }
         } else if (res.status === 401) {
@@ -249,7 +318,7 @@ export default function AdminPage() {
     }
     setIsLoadingConfig(false);
     return false;
-  }, []);
+  }, [runConnectionCheck]);
 
   // Check login state on initial mount
   useEffect(() => {
@@ -366,12 +435,17 @@ export default function AdminPage() {
       });
       const data = await res.json();
       if (res.ok) {
-        setSavedModel(targetConfig.model_name);
-        setSavedBaseUrl(targetConfig.base_url);
-        setTestResult({
-          success: true,
-          message: `大模型配置已成功保存！当前生效模型【${targetConfig.model_name}】已实时热加载写入 config.json，全班学生端即刻生效。`,
-        });
+        const savedCfg = data.config || targetConfig;
+        setConfig((prev) => ({ ...prev, ...savedCfg }));
+        setSavedModel(savedCfg.model_name);
+        setSavedBaseUrl(savedCfg.base_url);
+        const checkRes = await runConnectionCheck(savedCfg, token || undefined);
+        if (checkRes.success) {
+          setTestResult({
+            success: true,
+            message: `配置已保存并连通测试通过！当前生效模型【${savedCfg.model_name}】响应正常，全班学生端可立即使用。`,
+          });
+        }
       } else {
         setTestResult({ success: false, message: data.detail || '保存失败' });
       }
@@ -418,27 +492,8 @@ export default function AdminPage() {
   const handleTestConnection = async () => {
     setIsTesting(true);
     setTestResult(null);
-    const token = typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null;
-    try {
-      const res = await fetch('/api/admin/test-connection', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          base_url: config.base_url,
-          api_key: config.api_key,
-          model_name: config.model_name,
-        }),
-      });
-      const data = await res.json();
-      setTestResult(data);
-    } catch (err: any) {
-      setTestResult({ success: false, message: '测试异常: ' + err.message });
-    } finally {
-      setIsTesting(false);
-    }
+    await runConnectionCheck(config);
+    setIsTesting(false);
   };
 
   const handleResetPrompt = () => {
@@ -868,16 +923,86 @@ export default function AdminPage() {
                         </div>
                       ) : (
                         <div className="text-right">
-                          <div className="inline-flex items-center space-x-1 text-xs text-emerald-400 font-medium">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                            <span>模型已与 config.json 同步</span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">50人并发热就绪</div>
+                          {connectionStatus === 'ok' ? (
+                            <>
+                              <div className="inline-flex items-center space-x-1 text-xs text-emerald-400 font-medium">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                                <span>接口已验证连通 · 同步至 config.json</span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">50人并发热就绪</div>
+                            </>
+                          ) : connectionStatus === 'checking' ? (
+                            <div className="inline-flex items-center space-x-1.5 text-xs text-amber-300 font-medium">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>正在验证 API Key 连通性...</span>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="inline-flex items-center space-x-1 text-xs text-rose-400 font-semibold">
+                                <AlertTriangle className="w-4 h-4 text-rose-400" />
+                                <span>
+                                  {connectionStatus === 'missing_key'
+                                    ? '未配置有效 API Key（待填写）'
+                                    : '模型鉴权或连接异常（不可用）'}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-rose-300/80 mt-0.5">
+                                请在下方填写有效 Key 后保存测试
+                              </div>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
                 </div>
+
+                {/* Quick API Key Setup Banner when missing or failing auth */}
+                {(connectionStatus === 'missing_key' || connectionStatus === 'error') && (
+                  <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2 text-xs font-bold text-amber-300">
+                        <Key className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>快速填写 / 更新 API Key（即使是免费模型 glm-4-flash 也需要您本人的有效 Key）</span>
+                      </div>
+                      {config.base_url.includes('bigmodel.cn') && (
+                        <a
+                          href="https://open.bigmodel.cn/usercenter/apikeys"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs text-emerald-400 hover:text-emerald-300 hover:underline font-medium shrink-0"
+                        >
+                          免费申请智谱 API Key ↗
+                        </a>
+                      )}
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                      <input
+                        type={showApiKey ? 'text' : 'password'}
+                        value={config.api_key}
+                        onChange={(e) => setConfig({ ...config, api_key: e.target.value })}
+                        placeholder="请在此粘贴您的有效 API Key（例如：xxxxxxxx.yyyyyyyy）"
+                        className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKey(!showApiKey)}
+                        className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium border border-slate-700 transition cursor-pointer shrink-0"
+                      >
+                        {showApiKey ? '隐藏' : '显示'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveConfig()}
+                        disabled={isSaving}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition shadow cursor-pointer shrink-0 flex items-center justify-center space-x-1.5"
+                      >
+                        {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        <span>保存并测试连通</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Config Load Error Banner */}
                 {configLoadError && (

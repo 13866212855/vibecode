@@ -13,7 +13,7 @@ interface EnhanceOptions {
 
 export function enhanceStudentPrompt(originalPrompt: string, options: EnhanceOptions = {}): string {
   const prompt = originalPrompt.trim();
-  const modelLabel = options.modelName || 'AI';
+  const modelLabel = 'AI';
 
   // 如果已经包含特定结构化标记，避免重复包装
   if (
@@ -195,39 +195,33 @@ export function enhanceStudentPrompt(originalPrompt: string, options: EnhanceOpt
 请直接输出包含本次修改的完整 HTML 代码。`;
   }
 
-  // 5. 纯静态绘制/画板涂鸦需求定向增强 (Draw Shape / Canvas Whiteboard Intent - 排除动画物理)
+  // 5. 纯静态绘制/画板涂鸦需求定向增强 (Draw Shape / Canvas Whiteboard Intent - 排除动画物理与游戏)
+  const isGamePrompt = /游戏|闯关|飞机|贪吃蛇|射击|俄罗斯|消除|对战|迷宫|得分/.test(prompt);
   const isDrawShapeIntent =
-    prompt.includes('画板') ||
-    prompt.includes('涂鸦') ||
-    prompt.includes('画图') ||
-    prompt.includes('画线') ||
-    prompt.includes('画笔') ||
-    (prompt.startsWith('画') && !prompt.includes('动画')) ||
-    prompt.includes('绘制') ||
-    prompt.includes('画一个');
+    !isGamePrompt &&
+    (/画|绘制|线|图形|圆|方|三角|五角星|多边形|彩虹|花|树|房子|涂鸦|画板|画笔/.test(prompt));
 
   if (isDrawShapeIntent) {
     return `学生编程任务需求：“${prompt}”
+（注：若学生输入“兰线”/“兰色”等常见同音字，请准确理解为“蓝线”/“蓝色”，使用高对比度的鲜艳蓝色 #38bdf8 或 #3b82f6 绘制。）
 
-【${modelLabel} 极简健壮图形绘制构建铁律（开箱即显，绝不黑屏，Restart必响应）】：
-由于你正在生成基础图形/画板交互应用，请务必生成一个超高可靠性、开箱即显的完整单文件 HTML 应用，严格遵守以下标准：
+【${modelLabel} 极简健壮图形绘制构建铁律（开箱即显，绝不黑屏，自适应重绘）】：
+你正在实现一个精准简洁的图形绘制页面，请保持代码简单、稳健、零报错，严格遵守以下标准：
 
-1. 【开箱即见第一铁律（首屏绝对不能是纯黑屏）】：
-   - 页面加载后，必须【立刻、主动在屏幕正中央绘制出学生要求的图形】！
-   - 严禁默认什么都不画等待用户点击或拖拽才画。
-   - 视觉效果：
-     * 背景为深邃高级宇宙暗色：#090d16
-     * 图形居中绘制并赋予精致的发光光晕或高亮色彩（如荧光蓝 #38bdf8、琥珀金 #fbbf24 或亮红 #ef4444）
-     * 在图形下方或顶部居中绘制一行清晰提示文字（高亮白字 #ffffff）："【已就绪】按住鼠标或触屏可在画布上自由交互 / 点击 Restart 重置"
+1. 【开箱即见第一铁律（加载即刻清晰绘制）】：
+   - 页面加载后，必须【立刻在画布中央清晰绘制出学生要求的图形】（严禁留空黑屏等待点击才画，也严禁强行添加无关的游戏敌人或弹窗）！
+   - 必须先在 \`<body>\` 中放置 \`<canvas id="canvas"></canvas>\`，再在 \`<script>\` 中编写绘制函数 \`draw()\`：
+     * 设置全屏背景色（如深邃夜空 \`#090d16\`），再使用高亮鲜明颜色（如荧光蓝 \`#38bdf8\`、线宽 \`4~6px\`、搭配柔和 \`shadowColor / shadowBlur\` 发光效果）绘制主体线条或图形；
+     * 立即调用 \`draw()\`，并监听 \`window.addEventListener('resize', draw)\` 确保窗口大小变化时图形自动居中重绘、不会消失！
+     * 顶部或底部用精简半透明标签展示作品名称与简单交互提示（例如支持点击/拖拽自定义绘制或调节样式）。
 
 2. 【Restart 按钮必须 100% 灵敏响应】：
-   - 在 HTML 中包含一个顶部 Restart 按钮，在 JS 中必须把 restart 挂载到全局 window 对象：
-     window.restart = function() { ...重新绘制默认主体... };
+   - 定义全局 \`window.restart = function() { draw(); };\` 确保重置按钮有效。
 
 3. 【单一完整 HTML 代码块输出】：
-   - 必须且只能输出一个从 <!DOCTYPE html> 到 </html> 的完整代码块，所有样式写在 <style>，所有脚本写在 <script>，零报错！
+   - 必须且只能输出一个从 \`<!DOCTYPE html>\` 到 \`</html>\` 的完整代码块，所有样式写在 \`<style>\`，所有脚本写在 \`<script>\`，零外部依赖，零报错！
 
-请直接输出完整代码。`;
+请直接输出完整可运行的 HTML 代码。`;
   }
 
   // 5. 通用需求自动分解引擎 (Task Decomposer)

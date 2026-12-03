@@ -8,9 +8,27 @@ export interface AppConfig {
   system_prompt: string;
 }
 
+const KNOWN_EXPIRED_KEYS = new Set([
+  '63cf515ca4d948e69e8eb58b25aff730.3TiR1TaCK4WrW4AS',
+]);
+
+export function sanitizeApiKey(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/^Bearer\s+/i, '')
+    .replace(/[\r\n\t\u200B-\u200D\uFEFF]/g, '')
+    .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+    .trim();
+}
+
+export function isExpiredDemoKey(raw?: string): boolean {
+  const key = sanitizeApiKey(raw);
+  return Boolean(key && KNOWN_EXPIRED_KEYS.has(key));
+}
+
 const DEFAULT_CONFIG: AppConfig = {
   base_url: 'https://open.bigmodel.cn/api/paas/v4/',
-  api_key: '63cf515ca4d948e69e8eb58b25aff730.3TiR1TaCK4WrW4AS',
+  api_key: '',
   model_name: 'glm-4-flash',
     system_prompt: `你是一个资深的前端全栈架构师和高中编程社团导师。学生正在使用自然语言进行“氛围编程（Vibe Coding）”。
 请根据学生的描述或修改指令，编写高品质、开箱即用、多文件工程化解耦、视觉惊艳、交互丝滑的高完成度 Web 应用。
@@ -49,21 +67,21 @@ const DEFAULT_CONFIG: AppConfig = {
    - 数量严格保真：当学生明确指定数量（如“两小球”、“三体运动”、“4个琴键”）时，严格只创建对应数量的特定实体，绝不多生或滥生！
    - 物理模拟与动画演示：若为小球碰撞、弹性碰撞、摆锤或运动轨迹，碰撞是动量守恒的弹性反弹，【严禁把物体从数组删除或销毁】！必须做好防除零与防粘连纠偏（\`Math.hypot(dx, dy) || 0.001\`），且四壁必须做刚性夹紧约束（\`ball.x = Math.max(ball.r, Math.min(canvas.width - ball.r, ball.x))\`），严防物体飞出屏幕导致画面变空！
    - 无尽生成类小游戏（如气球升起、敌机下落）：实体才使用计数器节流生成（同屏保持适中数量），戳破消除时伴随爆裂粒子。
-   - 交互工具类（如时钟、画板、计算器）：聚焦核心交互，严禁无故强加不相关的敌人或游戏结算弹窗。
+   - 交互工具与基础绘图类（如画一条线、画圆、时钟、画板、计算器）：直接精准实现学生要求的核心图形或交互功能，加载即立即可见，严禁无故强加不相关的敌人、弹窗或复杂游戏循环！
 4. 【全局函数与按钮响应铁律】：
    所有由 HTML 元素点击触发的函数（特别是 \`restart()\`, \`reset()\`, \`startGame()\`），必须明确绑定至全局作用域：
    \`window.restart = function() { ... };\`
    严禁将 restart 仅声明在局部闭包内，确保点击“重新开始 / Restart”按钮 100% 灵敏生效！
 5. 【自启动与视觉对比度】：
-   - 页面加载后主循环必须立即自启动（气球生成飘升、粒子流动），严禁白屏或黑屏静止！
-   - 画布背景必须设置具有氛围感的高级背景（如深邃宇宙 #090d16、暗蓝渐变、或有明暗对比的清新色调），得分文字必须高亮显眼（如高光亮白 #ffffff 或亮黄 #facc15，带 text-shadow），绝不可白底配白字！
+   - 页面加载后主循环或绘制逻辑必须立即自动执行，严禁白屏或黑屏静止！
+   - 画布背景必须设置具有氛围感的高级背景（如深邃宇宙 #090d16、暗蓝渐变、或有明暗对比的清新色调），得分文字与图形颜色必须高亮显眼（如亮蓝 #38bdf8、亮白 #ffffff、亮黄 #facc15），绝不可白底配白字或暗底配深黑线！
 6. 【全触控与操作手感】：
    同时支持鼠标移动/点击与手指触屏拖拽，交互丝滑灵敏。
 7. 【多轮迭代修改与单块完整输出铁律（严防代码缺失与页面留空）】：
    - 当学生提出增量修改需求（如“要红色”、“换成蓝色”、“变大一点”、“加个按钮”等）时，必须在上一轮已有完整代码的基础上精准修改，并且【必须输出唯一的一个包含完整 <!DOCTYPE html> ... </html> 的单一 HTML 代码块】！
    - 绝对严禁只输出局部代码片段、CSS补丁或将代码拆分为多个独立代码块！所有样式写在 <style> 中，所有逻辑写在 <script> 中！
    - 修改后的主体元素（如红色的圆）必须在页面加载后【立即在屏幕中心清晰绘制呈现】（高光亮红 #ef4444 或耀眼红 #f43f5e），严禁黑屏留空等待用户点击才画！
-   - 在 <script> 顶部第一行必须初始化画布尺寸：\`const canvas = document.getElementById('canvas'); canvas.width = window.innerWidth; canvas.height = window.innerHeight;\` 并立即执行绘制或启动主循环！
+   - 若使用 Canvas，必须在 \`<body>\` 中先定义 \`<canvas id="canvas"></canvas>\`，再在 \`<script>\` 中初始化画布尺寸：\`const canvas = document.getElementById('canvas'); canvas.width = window.innerWidth; canvas.height = window.innerHeight;\` 并立即执行绘制或启动主循环，同时在 \`resize\` 事件中重新绘制！
 8. 【代码完整健壮】：
    所有变量与函数必须先定义再调用，严禁调用未定义函数，确保 JavaScript 零报错！
 9. 在输出中，务必用标准 Markdown 代码块包裹唯一的完整 HTML 代码：
@@ -82,7 +100,13 @@ export function getConfig(): AppConfig {
     if (fs.existsSync(configFilePath)) {
       const content = fs.readFileSync(configFilePath, 'utf-8');
       const parsed = JSON.parse(content);
-      return { ...DEFAULT_CONFIG, ...parsed };
+      const merged = { ...DEFAULT_CONFIG, ...parsed };
+      return {
+        ...merged,
+        base_url: (merged.base_url || DEFAULT_CONFIG.base_url).trim(),
+        api_key: sanitizeApiKey(merged.api_key),
+        model_name: (merged.model_name || DEFAULT_CONFIG.model_name).trim(),
+      };
     }
   } catch (err) {
     console.error('Failed to read config.json:', err);
@@ -94,7 +118,7 @@ export function saveConfig(newConfig: Partial<AppConfig>): AppConfig {
   const current = getConfig();
   const merged: AppConfig = {
     base_url: (newConfig.base_url ?? current.base_url).trim(),
-    api_key: (newConfig.api_key ?? current.api_key).trim(),
+    api_key: sanitizeApiKey(newConfig.api_key ?? current.api_key),
     model_name: (newConfig.model_name ?? current.model_name).trim(),
     system_prompt: newConfig.system_prompt ?? current.system_prompt,
   };

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getConfig } from '@/lib/config';
+import { getConfig, sanitizeApiKey, isExpiredDemoKey } from '@/lib/config';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,13 +16,24 @@ export async function POST(req: NextRequest) {
   try {
     const current = getConfig();
     const body = await req.json().catch(() => ({}));
-    const apiKey = (body.api_key || current.api_key)?.trim();
+    const apiKey = sanitizeApiKey(body.api_key ?? current.api_key);
     let baseUrl = (body.base_url || current.base_url)?.trim() || 'https://open.bigmodel.cn/api/paas/v4/';
     if (!baseUrl.endsWith('/')) baseUrl += '/';
     const modelName = (body.model_name || current.model_name)?.trim() || 'glm-4-flash';
 
     if (!apiKey) {
-      return NextResponse.json({ success: false, message: '请先提供有效的 API Key' });
+      return NextResponse.json({
+        success: false,
+        message: '尚未填写 API Key。即使是免费的 glm-4-flash 模型，也需要在智谱开放平台免费注册并创建一个 API Key 填入下方输入框。',
+      });
+    }
+
+    if (isExpiredDemoKey(apiKey)) {
+      return NextResponse.json({
+        success: false,
+        message:
+          '当前填写的是已失效的内置示例 API Key（触发智谱 401 / Code 1000: 身份验证失败）。\n\n👉 请登录智谱开放平台（https://open.bigmodel.cn/usercenter/apikeys）免费新建并复制您自己的 API Key，粘贴到下方输入框并点击【保存并下发生效】。',
+      });
     }
 
     const controller = new AbortController();

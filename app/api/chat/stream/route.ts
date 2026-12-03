@@ -1,20 +1,63 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getConfig } from '@/lib/config';
+import { getConfig, sanitizeApiKey, isExpiredDemoKey } from '@/lib/config';
 import { enhanceStudentPrompt } from '@/lib/prompt-enhancer';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+function resolveSafeMaxTokens(modelName: string, requestedMaxTokens: number): number {
+  const lower = (modelName || '').toLowerCase();
+  // 智谱早期 glm-4-flash / glm-4-plus / glm-4 默认最大输出为 4095 tokens，传 16384 可能触发 400 参数超限
+  if (
+    (lower === 'glm-4-flash' || lower === 'glm-4-plus' || lower === 'glm-4-air' || lower === 'glm-4') &&
+    requestedMaxTokens > 4095
+  ) {
+    return 4095;
+  }
+  return requestedMaxTokens;
+}
+
+function formatUpstreamError(status: number, errText: string, modelName: string): string {
+  if (status === 401) {
+    if (errText.includes('1000') || errText.includes('身份验证失败')) {
+      return `大模型身份验证失败 [401 / Code 1000]：当前后台配置的 API Key 无效、已过期或格式有误。\n说明：即使是免费模型（如 ${modelName}），也必须在教师后台 (/admin) 填入您在服务商平台申请的有效 API Key。\n原始返回：${errText}`;
+    }
+    return `大模型接口鉴权失败 [401]：请检查教师后台 (/admin) 中的 API Key 是否填写正确、是否包含多余空格或前缀。\n原始返回：${errText}`;
+  }
+  if (status === 429 && (errText.includes('1113') || errText.includes('余额不足'))) {
+    return `大模型通道或额度受限 [429 / Code 1113]：如果您使用的是智谱 Coding Plan 包季/包月套餐，请在教师后台 (/admin) 将 Base URL 切换为 https://open.bigmodel.cn/api/coding/paas/v4/。\n原始返回：${errText}`;
+  }
+  if (status === 404) {
+    return `大模型接口地址或模型名称不存在 [404]：请检查教师后台 (/admin) 中的 Base URL 与模型名称 (${modelName})。\n原始返回：${errText}`;
+  }
+  return `大模型接口返回异常 [${status}]: ${errText}`;
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const { messages, temperature = 0.7, max_tokens = 16384 } = await req.json();
+    const { messages, temperature = 0.7, max_tokens = 8192 } = await req.json();
 
     const config = getConfig();
-    const apiKey = config.api_key?.trim();
+    const apiKey = sanitizeApiKey(config.api_key);
+    const modelName = (config.model_name || 'glm-4-flash').trim();
+
     if (!apiKey) {
       return NextResponse.json(
-        { detail: '未配置大模型 API Key，请在教师管理后台(/admin)中设置' },
-        { status: 500 }
+        {
+          detail:
+            '尚未配置大模型 API Key。即使是免费的 glm-4-flash 模型，也请教师前往管理后台 (/admin) 填入有效的智谱 API Key 并测试连通性。',
+        },
+        { status: 401 }
+      );
+    }
+
+    if (isExpiredDemoKey(apiKey)) {
+      return NextResponse.json(
+        {
+          detail:
+            '当前使用的是已失效的内置示例 API Key [401 / Code 1000: 身份验证失败]。即使是免费的 glm-4-flash，也请教师前往管理后台 (/admin) 替换为您自己在智谱开放平台申请的有效 API Key。',
+        },
+        { status: 401 }
       );
     }
 
@@ -35,7 +78,6 @@ export async function POST(req: NextRequest) {
 
       validMessages.forEach((msg, index) => {
         let content = String(msg.content);
-        // 如果是最后一条用户需求，自动进行任务分解与防错优化，帮助 GLM-4 避开语法截断与未定义错误
         if (msg.role === 'user' && index === validMessages.length - 1) {
           const isMultiTurn = validMessages.some((m, idx) => idx < index && m.role === 'assistant');
           const lastAssistant = validMessages
@@ -43,7 +85,7 @@ export async function POST(req: NextRequest) {
             .reverse()
             .find((m) => m.role === 'assistant');
           content = enhanceStudentPrompt(content, {
-            modelName: config.model_name,
+            modelName,
             isMultiTurn,
             previousAssistantMsg: lastAssistant ? String(lastAssistant.content) : undefined,
           });
@@ -52,27 +94,55 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const payload = {
-      model: config.model_name || 'glm-4-flash',
+    const safeMaxTokens = resolveSafeMaxTokens(modelName, max_tokens);
+    const makePayload = (tokensLimit: number) => ({
+      model: modelName,
       messages: llmMessages,
       stream: true,
       temperature,
-      max_tokens,
-    };
+      max_tokens: tokensLimit,
+    });
 
-    const upstreamResponse = await fetch(targetUrl, {
+    const controller = new AbortController();
+    const connectTimeout = setTimeout(() => controller.abort(), 90000);
+
+    let upstreamResponse = await fetch(targetUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify(payload),
-    });
+      body: JSON.stringify(makePayload(safeMaxTokens)),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(connectTimeout));
+
+    // Retry automatically with conservative max_tokens if provider rejects token limit with 400
+    if (upstreamResponse.status === 400 && safeMaxTokens > 4095) {
+      const errPreview = await upstreamResponse.text();
+      if (errPreview.toLowerCase().includes('max_tokens')) {
+        const retryController = new AbortController();
+        const retryTimeout = setTimeout(() => retryController.abort(), 90000);
+        upstreamResponse = await fetch(targetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(makePayload(4095)),
+          signal: retryController.signal,
+        }).finally(() => clearTimeout(retryTimeout));
+      } else {
+        return NextResponse.json(
+          { detail: formatUpstreamError(400, errPreview, modelName) },
+          { status: 400 }
+        );
+      }
+    }
 
     if (!upstreamResponse.ok) {
       const errText = await upstreamResponse.text();
       return NextResponse.json(
-        { detail: `大模型接口返回异常 [${upstreamResponse.status}]: ${errText}` },
+        { detail: formatUpstreamError(upstreamResponse.status, errText, modelName) },
         { status: upstreamResponse.status }
       );
     }
@@ -109,9 +179,10 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('Chat stream error:', error);
-    return NextResponse.json(
-      { detail: error.message || '内部服务错误' },
-      { status: 500 }
-    );
+    const msg =
+      error?.name === 'AbortError'
+        ? '连接大模型服务超时，请检查教师机网络或 Base URL 配置'
+        : error?.message || '内部服务错误';
+    return NextResponse.json({ detail: msg }, { status: 500 });
   }
 }

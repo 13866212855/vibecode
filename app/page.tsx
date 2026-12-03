@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import {
   Sparkles,
@@ -55,6 +55,7 @@ interface ChatMessage {
   content: string;
   reasoning?: string;
   isStreaming?: boolean;
+  isError?: boolean;
 }
 
 interface SandboxError {
@@ -69,6 +70,10 @@ interface ConsoleLogItem {
   level: 'log' | 'warn' | 'error';
   text: string;
   time: string;
+}
+
+function createMessageId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
 export default function StudentWorkbench() {
@@ -94,12 +99,34 @@ export default function StudentWorkbench() {
   const [totalProjectsCount, setTotalProjectsCount] = useState(0);
 
   // Multi-File Project Structure states
-  const [projectFiles, setProjectFiles] = useState<ProjectFiles>({
-    'index.html': '',
-    'style.css': '',
-    'game.js': '',
-    'README.md': '',
-  });
+  const [editedFilesSnapshot, setEditedFilesSnapshot] = useState<{
+    html: string;
+    files: ProjectFiles;
+  } | null>(null);
+  const projectFiles = useMemo<ProjectFiles>(() => {
+    if (editedFilesSnapshot && editedFilesSnapshot.html === currentHtml) {
+      return editedFilesSnapshot.files;
+    }
+    if (!currentHtml) {
+      return {
+        'index.html': '',
+        'style.css': '',
+        'game.js': '',
+        'README.md': '',
+      };
+    }
+    try {
+      return decomposeHtmlToProject(currentHtml);
+    } catch (e) {
+      console.error('Project decomposition error:', e);
+      return {
+        'index.html': '',
+        'style.css': '',
+        'game.js': '',
+        'README.md': '',
+      };
+    }
+  }, [currentHtml, editedFilesSnapshot]);
   const [isExportingZip, setIsExportingZip] = useState(false);
 
   // Diagnostic & Troubleshooting states
@@ -116,17 +143,20 @@ export default function StudentWorkbench() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const currentHtmlRef = useRef<string>('');
 
-  // Inject smart runtime capabilities, sound engine, and diagnostic probe into sandbox HTML
-  const injectSandboxProbe = (html: string): string => {
-    if (!html) return '';
+  const [sandboxReloadTick, setSandboxReloadTick] = useState(0);
 
-    // Non-blocking async Tailwind runtime.
-    // SELF-HOSTED: school/lab networks often cannot reach cdn.tailwindcss.com (Cloudflare),
-    // which made generated apps render without styles on student PCs.
-    // Served from this app's own origin at /vendor/tailwind-play.js; srcdoc iframes
-    // inherit the parent page's base URL, so it resolves correctly whether the
-    // platform is opened via 127.0.0.1, localhost or the LAN IP.
-    const hasTailwind = html.includes('tailwindcss.com') || html.includes('tailwind-play');
+  // Inject smart runtime capabilities, sound engine, and diagnostic probe into sandbox HTML
+  const injectSandboxProbe = useCallback((rawHtml: string): string => {
+    if (!rawHtml) return '';
+
+    // SELF-HOSTED: replace any external cdn.tailwindcss.com script with local /vendor/tailwind-play.js
+    // so student PCs on isolated school LANs never hang waiting on Cloudflare.
+    const html = rawHtml.replace(
+      /<script\b[^>]*src=["']https?:\/\/cdn\.tailwindcss\.com[^"']*["'][^>]*>\s*<\/script>/gi,
+      '<script async src="/vendor/tailwind-play.js"></script>'
+    );
+
+    const hasTailwind = html.includes('tailwind-play');
     const externalLibs = `
 ${!hasTailwind ? '<script async src="/vendor/tailwind-play.js"></script>' : ''}
 `;
@@ -539,15 +569,16 @@ ${externalLibs}
 <\/script>
 `;
 
-    if (html.includes('<head>')) {
-      return html.replace('<head>', '<head>' + probeScript);
-    } else if (html.includes('<!DOCTYPE html>')) {
-      return html.replace('<!DOCTYPE html>', '<!DOCTYPE html>' + probeScript);
-    } else if (html.includes('<html')) {
-      return html.replace(/<html[^>]*>/, '$&' + probeScript);
+    const lowerHtml = html.toLowerCase();
+    if (lowerHtml.includes('<head>')) {
+      return html.replace(/<head>/i, '<head>' + probeScript);
+    } else if (lowerHtml.includes('<!doctype html>')) {
+      return html.replace(/<!doctype html>/i, '<!DOCTYPE html>' + probeScript);
+    } else if (lowerHtml.includes('<html')) {
+      return html.replace(/<html[^>]*>/i, '$&' + probeScript);
     }
     return probeScript + html;
-  };
+  }, []);
 
   // Helper to remove any <think> tags emitted by reasoning models in content
   const stripThinking = (text: string): string => {
@@ -561,11 +592,13 @@ ${externalLibs}
     const text = stripThinking(rawText);
     if (!text) return '';
 
-    // Direct check for complete HTML document
-    const endHtmlIndex = text.lastIndexOf('</html>');
+    const lowerText = text.toLowerCase();
+
+    // Direct check for complete HTML document (case-insensitive <!doctype html>)
+    const endHtmlIndex = lowerText.lastIndexOf('</html>');
     if (endHtmlIndex !== -1) {
-      const docTypeIndex = text.indexOf('<!DOCTYPE html>');
-      const htmlStartIndex = text.indexOf('<html');
+      const docTypeIndex = lowerText.indexOf('<!doctype html');
+      const htmlStartIndex = lowerText.indexOf('<html');
       const start = docTypeIndex !== -1 ? docTypeIndex : htmlStartIndex;
       if (start !== -1 && endHtmlIndex > start) {
         return text.substring(start, endHtmlIndex + 7).trim();
@@ -587,9 +620,10 @@ ${externalLibs}
 
     // If one block is already a complete HTML document
     for (const b of blocks) {
+      const lowerCode = b.code.toLowerCase();
       if (
-        b.code.includes('</html>') ||
-        (b.code.includes('<!DOCTYPE html>') && b.code.includes('</body>'))
+        lowerCode.includes('</html>') ||
+        (lowerCode.includes('<!doctype html') && lowerCode.includes('</body>'))
       ) {
         return b.code;
       }
@@ -601,9 +635,10 @@ ${externalLibs}
     let jsPart = '';
 
     for (const b of blocks) {
-      if (b.lang === 'html' || b.lang === 'htm') {
-        if (b.code.includes('<script') && b.code.includes('<style')) {
-          return b.code.startsWith('<!DOCTYPE')
+      if (b.lang === 'html' || b.lang === 'htm' || (!b.lang && (b.code.includes('<canvas') || b.code.includes('<svg') || b.code.includes('<body')))) {
+        const lowerCode = b.code.toLowerCase();
+        if (lowerCode.includes('<script') && lowerCode.includes('<style')) {
+          return lowerCode.startsWith('<!doctype')
             ? b.code
             : `<!DOCTYPE html>\n<html>\n<head>\n  <meta charset="UTF-8">\n</head>\n<body>\n${b.code}\n</body>\n</html>`;
         }
@@ -616,16 +651,25 @@ ${externalLibs}
         b.lang === 'ts' ||
         b.lang === 'typescript'
       ) {
-        // Only accept if not natural language prose
         if (!b.code.includes('```') && !b.code.startsWith('#') && !b.code.includes('【')) {
           jsPart += b.code + '\n';
         }
       }
     }
 
-    // If we extracted valid code from the blocks
     if (htmlPart || jsPart || cssPart) {
-      const bodyContent = htmlPart.trim() || '<canvas id="canvas"></canvas>';
+      const trimmedHtml = htmlPart.trim();
+      if (trimmedHtml.toLowerCase().includes('<body')) {
+        let wrapped = trimmedHtml;
+        if (cssPart && wrapped.toLowerCase().includes('</head>')) {
+          wrapped = wrapped.replace(/<\/head>/i, `<style>\n${cssPart}\n</style>\n</head>`);
+        }
+        if (jsPart && wrapped.toLowerCase().includes('</body>')) {
+          wrapped = wrapped.replace(/<\/body>/i, `<script>\n${jsPart}\n</script>\n</body>`);
+        }
+        return wrapped.toLowerCase().startsWith('<!doctype') ? wrapped : `<!DOCTYPE html>\n${wrapped}`;
+      }
+      const bodyContent = trimmedHtml || '<canvas id="canvas"></canvas>';
       return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -663,12 +707,13 @@ ${externalLibs}
     if (complete) return complete;
 
     // Fallback: Check if there's unclosed markdown block containing complete html tag
-    if (clean.includes('</html>')) {
+    const lowerClean = clean.toLowerCase();
+    if (lowerClean.includes('</html>')) {
       const start =
-        clean.indexOf('<!DOCTYPE html>') !== -1
-          ? clean.indexOf('<!DOCTYPE html>')
-          : clean.indexOf('<html');
-      const end = clean.lastIndexOf('</html>');
+        lowerClean.indexOf('<!doctype html') !== -1
+          ? lowerClean.indexOf('<!doctype html')
+          : lowerClean.indexOf('<html');
+      const end = lowerClean.lastIndexOf('</html>');
       if (start !== -1 && end > start) {
         return clean.substring(start, end + 7).trim();
       }
@@ -677,11 +722,14 @@ ${externalLibs}
     return '';
   };
 
-  const getCleanNote = (text: string) => {
+  const getCleanNote = (text: string, hasExtractedCode: boolean) => {
     if (!text) return '';
     // Clean all code blocks cleanly without leaving multiple badges
     const withoutCode = text.replace(/```[a-z0-9_-]*[\s\S]*?(?:```|$)/gi, '').trim();
     const cleaned = withoutCode.replace(/\n{3,}/g, '\n\n');
+    if (!hasExtractedCode) {
+      return cleaned;
+    }
     return cleaned ? `【代码已实时在右侧沙箱运行】\n\n${cleaned}` : '【代码已实时在右侧沙箱运行】';
   };
 
@@ -741,15 +789,9 @@ ${externalLibs}
         setTimeout(() => setShowFocusTip(false), 2500);
       } else if (data.type === 'VIBE_RESTART_REQUEST') {
         // Sandboxed button clicked restart/reset/replay - auto reload sandbox cleanly
-        if (iframeRef.current && currentHtmlRef.current) {
-          const probed = injectSandboxProbe(currentHtmlRef.current);
+        if (currentHtmlRef.current) {
           setSandboxError(null);
-          iframeRef.current.srcdoc = '';
-          setTimeout(() => {
-            if (iframeRef.current) {
-              iframeRef.current.srcdoc = probed;
-            }
-          }, 60);
+          setSandboxReloadTick((t) => t + 1);
         }
       }
     };
@@ -758,48 +800,23 @@ ${externalLibs}
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
-  // Sync iframe and decompose multi-file project whenever currentHtml changes
+  const probedCurrentHtml = useMemo(
+    () => injectSandboxProbe(currentHtml),
+    [currentHtml, injectSandboxProbe]
+  );
+
+  // Keep ref synced for iframe postMessage restart handler
   useEffect(() => {
     currentHtmlRef.current = currentHtml;
-    if (currentHtml) {
-      try {
-        const files = decomposeHtmlToProject(currentHtml);
-        setProjectFiles(files);
-      } catch (e) {
-        console.error('Project decomposition error:', e);
-      }
-      const probedHtml = injectSandboxProbe(currentHtml);
-      setSandboxError(null); // Reset error on new html update
-      if (iframeRef.current) {
-        iframeRef.current.srcdoc = probedHtml;
-        setLastUpdated(new Date().toLocaleTimeString());
-      }
-      if (fullscreenIframeRef.current) {
-        fullscreenIframeRef.current.srcdoc = probedHtml;
-      }
-    }
-  }, [currentHtml, isFullscreen]);
+  }, [currentHtml]);
 
-  // Initialize theme from localStorage and fetch uploaded projects count
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const savedTheme = localStorage.getItem('vibe_theme') as 'dark' | 'light';
-      if (savedTheme === 'light' || savedTheme === 'dark') {
-        setTheme(savedTheme);
-      }
-    }
-    fetchProjectsCount();
+  const applySandboxHtml = useCallback((html: string) => {
+    setCurrentHtml(html);
+    setSandboxError(null);
+    setLastUpdated(new Date().toLocaleTimeString());
   }, []);
 
-  const toggleTheme = () => {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(nextTheme);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('vibe_theme', nextTheme);
-    }
-  };
-
-  const fetchProjectsCount = async () => {
+  const fetchProjectsCount = useCallback(async () => {
     try {
       const res = await fetch('/api/projects');
       if (res.ok) {
@@ -808,6 +825,28 @@ ${externalLibs}
       }
     } catch {
       // Ignore background counter fetch failure gracefully
+    }
+  }, []);
+
+  // Initialize theme from localStorage and fetch uploaded projects count
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const savedTheme = localStorage.getItem('vibe_theme') as 'dark' | 'light';
+        if (savedTheme === 'light' || savedTheme === 'dark') {
+          setTheme(savedTheme);
+        }
+      } catch {}
+      fetchProjectsCount();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [fetchProjectsCount]);
+
+  const toggleTheme = () => {
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(nextTheme);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('vibe_theme', nextTheme);
     }
   };
 
@@ -823,12 +862,7 @@ ${externalLibs}
 
   const handleLoadProjectFromGallery = (project: ProjectItem) => {
     if (project.code) {
-      setCurrentHtml(project.code);
-      setLastUpdated(new Date().toLocaleTimeString());
-      setSandboxError(null);
-      if (iframeRef.current) {
-        iframeRef.current.srcdoc = injectSandboxProbe(project.code);
-      }
+      applySandboxHtml(project.code);
       setActiveTab('preview');
       const loadMsg: ChatMessage = {
         id: 'load_notice_' + Date.now(),
@@ -841,12 +875,7 @@ ${externalLibs}
 
   const handleRemixProjectFromGallery = (project: ProjectItem) => {
     if (project.code) {
-      setCurrentHtml(project.code);
-      setLastUpdated(new Date().toLocaleTimeString());
-      setSandboxError(null);
-      if (iframeRef.current) {
-        iframeRef.current.srcdoc = injectSandboxProbe(project.code);
-      }
+      applySandboxHtml(project.code);
       setInput(`请在同学《${project.title}》（作者：${project.author}）的代码基础上帮我改进：`);
       setActiveTab('chat');
     }
@@ -858,8 +887,8 @@ ${externalLibs}
     if (!textToSend || isGenerating) return;
 
     setInput('');
-    const userMsgId = 'user_' + Date.now();
-    const assistantMsgId = 'asst_' + Date.now();
+    const userMsgId = createMessageId('user');
+    const assistantMsgId = createMessageId('asst');
 
     const newMessages: ChatMessage[] = [
       ...messages,
@@ -871,7 +900,9 @@ ${externalLibs}
     setTimeout(scrollToBottom, 50);
 
     const apiHistory = [
-      ...messages.map((m) => ({ role: m.role, content: m.content })),
+      ...messages
+        .filter((m) => !m.isError && !m.content.startsWith('⚠️ 出错') && m.content.trim().length > 0)
+        .map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: textToSend },
     ];
 
@@ -917,8 +948,11 @@ ${externalLibs}
           try {
             const parsed = JSON.parse(dataStr);
             if (parsed.error) {
-              accumulated += `\n❌ ${parsed.error}`;
-              break;
+              throw new Error(
+                typeof parsed.error === 'string'
+                  ? parsed.error
+                  : parsed.error.message || JSON.stringify(parsed.error)
+              );
             }
             const deltaChoice = parsed.choices?.[0]?.delta;
             const deltaContent = deltaChoice?.content || '';
@@ -931,48 +965,55 @@ ${externalLibs}
               accumulated += deltaContent;
             }
 
+            const snapshotContent = accumulated;
+            const snapshotReasoning = accumulatedReasoning;
             setMessages((prev) =>
               prev.map((msg) =>
                 msg.id === assistantMsgId
                   ? {
                       ...msg,
-                      content: accumulated,
-                      reasoning: accumulatedReasoning,
+                      content: snapshotContent,
+                      reasoning: snapshotReasoning,
                     }
                   : msg
               )
             );
 
             // Only update live sandbox when code is structurally complete, preventing mid-stream syntax errors
-            const cleanAcc = stripThinking(accumulated);
+            const cleanAcc = stripThinking(snapshotContent);
             const completeCode = extractCompleteHtml(cleanAcc);
             if (completeCode && completeCode.length > 50) {
-              setCurrentHtml(completeCode);
+              applySandboxHtml(completeCode);
             }
-          } catch {
-            // ignore non-json
+          } catch (innerErr: any) {
+            if (innerErr instanceof SyntaxError) {
+              // ignore partial/non-json SSE lines
+            } else {
+              throw innerErr;
+            }
           }
         }
       }
 
       // Final code update
       const cleanAcc = stripThinking(accumulated);
-      const finalCode = extractHtml(cleanAcc);
+      const finalCode = extractHtml(cleanAcc) || extractHtml(stripThinking(accumulatedReasoning));
       if (finalCode) {
-        setCurrentHtml(finalCode);
+        applySandboxHtml(finalCode);
         if (window.innerWidth < 768) {
           setActiveTab('preview');
         }
       }
     } catch (err: any) {
       if (err.name !== 'AbortError') {
+        const errText = err?.message || '网络连接异常，请检查后端配置';
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantMsgId
               ? {
                   ...msg,
-                  content:
-                    msg.content + `\n\n⚠️ 出错: ${err.message || '网络连接异常，请检查后端配置'}`,
+                  isError: true,
+                  content: errText,
                 }
               : msg
           )
@@ -1002,12 +1043,7 @@ ${externalLibs}
     handleStop();
     setMessages([]);
     setCurrentHtml('');
-    setProjectFiles({
-      'index.html': '',
-      'style.css': '',
-      'game.js': '',
-      'README.md': '',
-    });
+    setEditedFilesSnapshot(null);
     setLastUpdated('');
     setSandboxError(null);
     setConsoleLogs([]);
@@ -1016,17 +1052,9 @@ ${externalLibs}
   };
 
   const handleApplyEditedCode = (newHtml: string, updatedFiles: ProjectFiles) => {
-    setCurrentHtml(newHtml);
-    setProjectFiles(updatedFiles);
-    setSandboxError(null);
-    setLastUpdated(new Date().toLocaleTimeString());
-    const probed = injectSandboxProbe(newHtml);
-    if (iframeRef.current) {
-      iframeRef.current.srcdoc = probed;
-    }
-    if (fullscreenIframeRef.current) {
-      fullscreenIframeRef.current.srcdoc = probed;
-    }
+    setEditedFilesSnapshot({ html: newHtml, files: updatedFiles });
+    applySandboxHtml(newHtml);
+    setSandboxReloadTick((t) => t + 1);
   };
 
   const handleExportZip = async (customFiles?: ProjectFiles) => {
@@ -1158,15 +1186,9 @@ ${externalLibs}
   };
 
   const handleRefreshIframe = () => {
-    if (iframeRef.current && currentHtml) {
-      const probedHtml = injectSandboxProbe(currentHtml);
+    if (currentHtml) {
       setSandboxError(null);
-      iframeRef.current.srcdoc = '';
-      setTimeout(() => {
-        if (iframeRef.current) {
-          iframeRef.current.srcdoc = probedHtml;
-        }
-      }, 50);
+      setSandboxReloadTick((t) => t + 1);
     }
   };
 
@@ -1534,19 +1556,71 @@ ${externalLibs}
                       </div>
                     )}
 
-                    {/* 导师正文与说明 */}
-                    {msg.content ? (
+                    {/* 导师正文与说明 / 错误诊断卡片 */}
+                    {msg.isError ? (
+                      <div
+                        className={`p-3.5 rounded-xl border text-xs space-y-2.5 ${
+                          isDark
+                            ? 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+                            : 'bg-rose-50 border-rose-200 text-rose-900'
+                        }`}
+                      >
+                        <div className="font-semibold flex items-center space-x-1.5 text-rose-400">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>生成出错</span>
+                        </div>
+                        <p className="text-xs leading-relaxed whitespace-pre-wrap break-words opacity-95">
+                          {msg.content}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {(msg.content.includes('401') ||
+                            msg.content.includes('1000') ||
+                            msg.content.includes('身份验证') ||
+                            msg.content.includes('API Key') ||
+                            msg.content.includes('/admin')) && (
+                            <Link
+                              href="/admin"
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition shadow-xs"
+                            >
+                              前往教师后台 (/admin) 配置有效 Key
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const lastUser = [...messages]
+                                .slice(0, messages.findIndex((m) => m.id === msg.id))
+                                .reverse()
+                                .find((m) => m.role === 'user');
+                              if (lastUser?.content) {
+                                handleSendMessage(lastUser.content);
+                              }
+                            }}
+                            className={`px-3 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                              isDark
+                                ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
+                                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            重试生成
+                          </button>
+                        </div>
+                      </div>
+                    ) : msg.content ? (
                       <div
                         className={`leading-relaxed whitespace-pre-wrap break-words ${
                           msg.isStreaming ? 'typing-cursor' : ''
                         }`}
                       >
-                        {getCleanNote(msg.content)}
+                        {getCleanNote(
+                          msg.content,
+                          Boolean(extractHtml(msg.content) || (msg.reasoning && extractHtml(msg.reasoning)))
+                        )}
                       </div>
                     ) : null}
 
                     {/* 生成结束但因思考模型截断/超时导致空白时的自愈卡片 */}
-                    {!msg.isStreaming && !msg.content && !(extractHtml(msg.reasoning || '')) && (
+                    {!msg.isStreaming && !msg.isError && !msg.content && !(extractHtml(msg.reasoning || '')) && (
                       <div
                         className={`p-3 rounded-xl border text-xs space-y-2 ${
                           isDark
@@ -1584,7 +1658,7 @@ ${externalLibs}
                       </div>
                     )}
 
-                    {(extractHtml(msg.content) || (msg.reasoning && extractHtml(msg.reasoning))) && (
+                    {!msg.isError && (extractHtml(msg.content) || (msg.reasoning && extractHtml(msg.reasoning))) && (
                       <div
                         className={`pt-2 border-t flex items-center justify-between ${
                           isDark ? 'border-slate-800' : 'border-slate-100'
@@ -1598,7 +1672,7 @@ ${externalLibs}
                           onClick={() => {
                             const codeToRun = extractHtml(msg.content) || extractHtml(msg.reasoning || '');
                             if (codeToRun) {
-                              setCurrentHtml(codeToRun);
+                              applySandboxHtml(codeToRun);
                               setActiveTab('preview');
                             }
                           }}
@@ -1972,10 +2046,12 @@ ${externalLibs}
               </div>
             ) : (
               <iframe
+                key={`sandbox-${sandboxReloadTick}`}
                 ref={iframeRef}
                 id="live-app-sandbox"
+                srcDoc={probedCurrentHtml}
                 sandbox="allow-scripts allow-modals allow-same-origin"
-                className="w-full h-full border-0 bg-white"
+                className="w-full h-full border-0 bg-[#090d16]"
                 title="Vibe App Sandbox"
               />
             )}
@@ -2058,11 +2134,13 @@ ${externalLibs}
               <span>退出全屏</span>
             </button>
           </div>
-          <div className="flex-1 relative bg-white">
+          <div className="flex-1 relative bg-[#090d16]">
             <iframe
+              key={`fullscreen-sandbox-${sandboxReloadTick}`}
               ref={fullscreenIframeRef}
+              srcDoc={probedCurrentHtml}
               sandbox="allow-scripts allow-modals allow-same-origin"
-              className="w-full h-full border-0"
+              className="w-full h-full border-0 bg-[#090d16]"
               title="Fullscreen Vibe Sandbox"
             />
           </div>
