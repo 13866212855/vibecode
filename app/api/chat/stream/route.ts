@@ -17,12 +17,15 @@ function resolveSafeMaxTokens(modelName: string, requestedMaxTokens: number): nu
   return requestedMaxTokens;
 }
 
-function formatUpstreamError(status: number, errText: string, modelName: string): string {
+function formatUpstreamError(status: number, errText: string, modelName: string, baseUrl: string, apiKey: string): string {
   if (status === 401) {
-    if (errText.includes('1000') || errText.includes('身份验证失败')) {
-      return `大模型身份验证失败 [401 / Code 1000]：当前后台配置的 API Key 无效、已过期或格式有误。\n说明：即使是免费模型（如 ${modelName}），也必须在教师后台 (/admin) 填入您在服务商平台申请的有效 API Key。\n原始返回：${errText}`;
+    if (baseUrl.includes('bigmodel.cn') && apiKey.startsWith('sk-')) {
+      return `API Key 格式与智谱通道不匹配 [401]：智谱官方接口必须使用包含英文句号(.)的【ID.Secret】格式 Key，不支持 sk- 开头的 Key。请教师前往后台 (/admin) 更换为智谱 Key，或将 Base URL 修改为该 sk- Key 所属的服务商/中转站地址。\n原始返回：${errText}`;
     }
-    return `大模型接口鉴权失败 [401]：请检查教师后台 (/admin) 中的 API Key 是否填写正确、是否包含多余空格或前缀。\n原始返回：${errText}`;
+    if (errText.includes('1000') || errText.includes('身份验证失败') || errText.includes('令牌已过期')) {
+      return `大模型身份验证失败 [401]：当前后台配置的 API Key 无效、已过期或与所选平台不匹配。\n说明：即使是免费模型（如 ${modelName}），也必须在教师后台 (/admin) 填入对应平台有效的个人 API Key。\n原始返回：${errText}`;
+    }
+    return `大模型接口鉴权失败 [401]：请检查教师后台 (/admin) 中的 API Key 是否填写正确、是否与当前 Base URL 匹配。\n原始返回：${errText}`;
   }
   if (status === 429 && (errText.includes('1113') || errText.includes('余额不足'))) {
     return `大模型通道或额度受限 [429 / Code 1113]：如果您使用的是智谱 Coding Plan 包季/包月套餐，请在教师后台 (/admin) 将 Base URL 切换为 https://open.bigmodel.cn/api/coding/paas/v4/。\n原始返回：${errText}`;
@@ -39,13 +42,13 @@ export async function POST(req: NextRequest) {
 
     const config = getConfig();
     const apiKey = sanitizeApiKey(config.api_key);
-    const modelName = (config.model_name || 'glm-4-flash').trim();
+    const modelName = (config.model_name || 'agnes-2.5-flash').trim();
 
     if (!apiKey) {
       return NextResponse.json(
         {
           detail:
-            '尚未配置大模型 API Key。即使是免费的 glm-4-flash 模型，也请教师前往管理后台 (/admin) 填入有效的智谱 API Key 并测试连通性。',
+            '尚未配置大模型 API Key。请教师前往管理后台 (/admin) 填入有效的 API Key 并测试连通性。',
         },
         { status: 401 }
       );
@@ -55,13 +58,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           detail:
-            '当前使用的是已失效的内置示例 API Key [401 / Code 1000: 身份验证失败]。即使是免费的 glm-4-flash，也请教师前往管理后台 (/admin) 替换为您自己在智谱开放平台申请的有效 API Key。',
+            '当前使用的是已失效的内置示例 API Key [401 / Code 1000: 身份验证失败]。请教师前往管理后台 (/admin) 替换为有效的 API Key。',
         },
         { status: 401 }
       );
     }
 
-    let baseUrl = config.base_url?.trim() || 'https://open.bigmodel.cn/api/paas/v4/';
+    let baseUrl = config.base_url?.trim() || 'https://apihub.agnes-ai.com/v1/';
     if (!baseUrl.endsWith('/')) {
       baseUrl += '/';
     }
@@ -133,7 +136,7 @@ export async function POST(req: NextRequest) {
         }).finally(() => clearTimeout(retryTimeout));
       } else {
         return NextResponse.json(
-          { detail: formatUpstreamError(400, errPreview, modelName) },
+          { detail: formatUpstreamError(400, errPreview, modelName, baseUrl, apiKey) },
           { status: 400 }
         );
       }
@@ -142,7 +145,7 @@ export async function POST(req: NextRequest) {
     if (!upstreamResponse.ok) {
       const errText = await upstreamResponse.text();
       return NextResponse.json(
-        { detail: formatUpstreamError(upstreamResponse.status, errText, modelName) },
+        { detail: formatUpstreamError(upstreamResponse.status, errText, modelName, baseUrl, apiKey) },
         { status: upstreamResponse.status }
       );
     }

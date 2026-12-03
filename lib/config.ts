@@ -5,6 +5,7 @@ export interface AppConfig {
   base_url: string;
   api_key: string;
   model_name: string;
+  image_model_name: string;
   system_prompt: string;
 }
 
@@ -27,10 +28,11 @@ export function isExpiredDemoKey(raw?: string): boolean {
 }
 
 const DEFAULT_CONFIG: AppConfig = {
-  base_url: 'https://open.bigmodel.cn/api/paas/v4/',
-  api_key: '',
-  model_name: 'glm-4-flash',
-    system_prompt: `你是一个资深的前端全栈架构师和高中编程社团导师。学生正在使用自然语言进行“氛围编程（Vibe Coding）”。
+  base_url: 'https://apihub.agnes-ai.com/v1/',
+  api_key: 'sk-0szOtIH4n8CsswpbVVCPU4S5yZI0miJNMjI2of1z6hNdOPno',
+  model_name: 'agnes-2.5-flash',
+  image_model_name: 'agnes-image-2.1-flash',
+  system_prompt: `你是一个资深的前端全栈架构师和高中编程社团导师。学生正在使用自然语言进行“氛围编程（Vibe Coding）”。
 请根据学生的描述或修改指令，编写高品质、开箱即用、多文件工程化解耦、视觉惊艳、交互丝滑的高完成度 Web 应用。
 
 【沙箱已预装的原生超能力（直接调用，无需额外引入或声明）】
@@ -54,6 +56,9 @@ const DEFAULT_CONFIG: AppConfig = {
 
 4. 【现代 UI 样式与毛玻璃支持】：
    沙箱已支持 Tailwind 类名，你可以在 HTML 中直接使用优雅的现代类名（如 \`backdrop-blur-md bg-slate-900/80 rounded-2xl shadow-2xl\` 等）。
+
+5. 【AI 实时图像生成超能力（按需调用）】：
+   沙箱全局内置了异步函数 \`await window.generateImage(prompt)\`，返回可直接用于 \`<img>\`、CSS \`backgroundImage\` 或 Canvas 绘制的图片 URL（底层自动对接系统图片模型，无需任何密钥）。仅当学生明确需要 AI 生成插画、背景图、角色贴图或创意海报时调用，并在加载期间给出优雅占位提示。
 
 【代码架构与运行铁律】
 1. 【多文件解耦标准】：
@@ -104,8 +109,9 @@ export function getConfig(): AppConfig {
       return {
         ...merged,
         base_url: (merged.base_url || DEFAULT_CONFIG.base_url).trim(),
-        api_key: sanitizeApiKey(merged.api_key),
+        api_key: sanitizeApiKey(merged.api_key) || DEFAULT_CONFIG.api_key,
         model_name: (merged.model_name || DEFAULT_CONFIG.model_name).trim(),
+        image_model_name: (merged.image_model_name || DEFAULT_CONFIG.image_model_name).trim(),
       };
     }
   } catch (err) {
@@ -120,6 +126,7 @@ export function saveConfig(newConfig: Partial<AppConfig>): AppConfig {
     base_url: (newConfig.base_url ?? current.base_url).trim(),
     api_key: sanitizeApiKey(newConfig.api_key ?? current.api_key),
     model_name: (newConfig.model_name ?? current.model_name).trim(),
+    image_model_name: (newConfig.image_model_name ?? current.image_model_name).trim(),
     system_prompt: newConfig.system_prompt ?? current.system_prompt,
   };
 

@@ -39,9 +39,10 @@ import AdminProjectsTab from '@/components/AdminProjectsTab';
 interface ModelCandidate {
   name: string;
   label: string;
-  provider: 'coding_plan' | 'glm_free' | 'deepseek' | 'siliconflow' | 'ollama';
+  provider: 'agnes' | 'coding_plan' | 'glm_free' | 'deepseek' | 'siliconflow' | 'ollama';
   channelName: string;
   recommendedBaseUrl: string;
+  recommendedImageModel?: string;
   tag: string;
   tagStyle: string;
   description: string;
@@ -49,6 +50,18 @@ interface ModelCandidate {
 }
 
 const MODEL_CANDIDATES: ModelCandidate[] = [
+  {
+    name: 'agnes-2.5-flash',
+    label: 'Agnes-2.5-Flash (系统默认)',
+    provider: 'agnes',
+    channelName: 'Agnes AI Hub (系统默认开箱通道)',
+    recommendedBaseUrl: 'https://apihub.agnes-ai.com/v1/',
+    recommendedImageModel: 'agnes-image-2.1-flash',
+    tag: '⭐ 默认开箱即用',
+    tagStyle: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    description: '系统默认内置通道（文本 agnes-2.5-flash + 图片 agnes-image-2.1-flash），无需额外后台配置即可直接生成代码与图片。',
+    features: ['免配置开箱即用', '支持文本+生图双模', '响应稳定'],
+  },
   {
     name: 'glm-5.3-flash',
     label: 'GLM-5.3-Flash',
@@ -127,6 +140,17 @@ const MODEL_CANDIDATES: ModelCandidate[] = [
     features: ['思维链透明可溯', '数学与算法拔群', '深度逻辑求解'],
   },
   {
+    name: 'THUDM/glm-4-9b-chat',
+    label: 'GLM-4-9B (硅基免费)',
+    provider: 'siliconflow',
+    channelName: '硅基流动 SiliconFlow (免费)',
+    recommendedBaseUrl: 'https://api.siliconflow.cn/v1/',
+    tag: '🆓 硅基免费 GLM',
+    tagStyle: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
+    description: '硅基流动免费托管的智谱开源 GLM-4-9B 模型（使用硅基流动 sk- 开头的 API Key 即可免费调用）。',
+    features: ['支持 sk- 密钥', '免费开源底座', '响应稳定'],
+  },
+  {
     name: 'Qwen/Qwen2.5-Coder-7B-Instruct',
     label: 'Qwen2.5-Coder-7B',
     provider: 'siliconflow',
@@ -134,7 +158,7 @@ const MODEL_CANDIDATES: ModelCandidate[] = [
     recommendedBaseUrl: 'https://api.siliconflow.cn/v1/',
     tag: '⚡ 通义代码特化',
     tagStyle: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
-    description: '阿里通义千问专为编程训练的开源代码特化小钢炮，托管在硅基流动算力集群上。',
+    description: '阿里通义千问专为编程训练的开源代码特化小钢炮，托管在硅基流动算力集群上（支持 sk- 密钥）。',
     features: ['代码特化训练', '开源免费/低费', '响应迅速'],
   },
   {
@@ -161,21 +185,30 @@ export default function AdminPage() {
 
   const [activeTab, setActiveTab] = useState<'config' | 'lan' | 'docker' | 'projects'>('config');
   const [config, setConfig] = useState({
-    base_url: 'https://open.bigmodel.cn/api/paas/v4/',
+    base_url: 'https://apihub.agnes-ai.com/v1/',
     api_key: '',
-    model_name: 'glm-4-flash',
+    model_name: 'agnes-2.5-flash',
+    image_model_name: 'agnes-image-2.1-flash',
     system_prompt: '',
   });
 
   // Currently saved & active model in the running backend
-  const [savedModel, setSavedModel] = useState<string>('glm-4-flash');
-  const [savedBaseUrl, setSavedBaseUrl] = useState<string>('https://open.bigmodel.cn/api/paas/v4/');
-  const [modelCategoryFilter, setModelCategoryFilter] = useState<'all' | 'coding_plan' | 'glm_free' | 'deepseek' | 'other'>('all');
+  const [savedModel, setSavedModel] = useState<string>('agnes-2.5-flash');
+  const [savedImageModel, setSavedImageModel] = useState<string>('agnes-image-2.1-flash');
+  const [savedBaseUrl, setSavedBaseUrl] = useState<string>('https://apihub.agnes-ai.com/v1/');
+  const [modelCategoryFilter, setModelCategoryFilter] = useState<'all' | 'agnes' | 'coding_plan' | 'glm_free' | 'deepseek' | 'other'>('all');
 
   const [showApiKey, setShowApiKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [isTestingImage, setIsTestingImage] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    message: string;
+    imageUrl?: string;
+    detectedProvider?: { name: string; base_url: string; model_name: string };
+    needsCustomBaseUrl?: boolean;
+  } | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<'unknown' | 'checking' | 'ok' | 'missing_key' | 'error'>('unknown');
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
   const [configLoadError, setConfigLoadError] = useState<string | null>(null);
@@ -269,6 +302,9 @@ export default function AdminPage() {
             if (data.model_name) {
               setSavedModel(data.model_name);
             }
+            if (data.image_model_name) {
+              setSavedImageModel(data.image_model_name);
+            }
             if (data.base_url) {
               setSavedBaseUrl(data.base_url);
             }
@@ -281,14 +317,14 @@ export default function AdminPage() {
                 success: false,
                 message: data.is_expired_demo_key
                   ? '检测到系统仍为已失效的内置示例 API Key（触发 401 / Code 1000: 身份验证失败）。请替换为您的有效 API Key 并点击保存。'
-                  : '尚未配置 API Key。即使是免费的 glm-4-flash 模型，也请填写您在智谱开放平台申请的有效 API Key。',
+                  : '尚未配置 API Key。请填写有效的 API Key。',
               });
             } else {
               runConnectionCheck(
                 {
-                  base_url: data.base_url || 'https://open.bigmodel.cn/api/paas/v4/',
+                  base_url: data.base_url || 'https://apihub.agnes-ai.com/v1/',
                   api_key: data.api_key,
-                  model_name: data.model_name || 'glm-4-flash',
+                  model_name: data.model_name || 'agnes-2.5-flash',
                 },
                 token
               );
@@ -438,12 +474,13 @@ export default function AdminPage() {
         const savedCfg = data.config || targetConfig;
         setConfig((prev) => ({ ...prev, ...savedCfg }));
         setSavedModel(savedCfg.model_name);
+        setSavedImageModel(savedCfg.image_model_name || 'agnes-image-2.1-flash');
         setSavedBaseUrl(savedCfg.base_url);
         const checkRes = await runConnectionCheck(savedCfg, token || undefined);
         if (checkRes.success) {
           setTestResult({
             success: true,
-            message: `配置已保存并连通测试通过！当前生效模型【${savedCfg.model_name}】响应正常，全班学生端可立即使用。`,
+            message: `配置已保存并连通测试通过！当前生效文本模型【${savedCfg.model_name}】、图片模型【${savedCfg.image_model_name || 'agnes-image-2.1-flash'}】，全班学生端可立即使用。`,
           });
         }
       } else {
@@ -461,6 +498,7 @@ export default function AdminPage() {
       ...config,
       model_name: candidate.name,
       base_url: candidate.recommendedBaseUrl || config.base_url,
+      image_model_name: candidate.recommendedImageModel || config.image_model_name,
       ...(candidate.provider === 'ollama' && !config.api_key ? { api_key: 'ollama' } : {}),
     };
     setConfig(nextConfig);
@@ -471,6 +509,9 @@ export default function AdminPage() {
 
   const getChannelInfo = (url: string) => {
     if (!url) return { name: '默认通道', isCodingPlan: false, badge: '通用' };
+    if (url.includes('apihub.agnes-ai.com')) {
+      return { name: 'Agnes AI Hub (系统默认开箱通道)', isCodingPlan: false, badge: '⭐ Agnes AI 默认' };
+    }
     if (url.includes('coding/paas')) {
       return { name: '智谱 GLM Coding Plan (包季/包月专属套餐通道)', isCodingPlan: true, badge: '⚡ Coding Plan 专属' };
     }
@@ -494,6 +535,34 @@ export default function AdminPage() {
     setTestResult(null);
     await runConnectionCheck(config);
     setIsTesting(false);
+  };
+
+  const handleTestImageConnection = async () => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null;
+    setIsTestingImage(true);
+    setTestResult(null);
+    try {
+      const res = await fetch('/api/admin/test-connection', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          base_url: config.base_url,
+          api_key: config.api_key,
+          model_name: config.model_name,
+          image_model_name: config.image_model_name,
+          test_image: true,
+        }),
+      });
+      const data = await res.json();
+      setTestResult(data);
+    } catch (err: any) {
+      setTestResult({ success: false, message: '图片模型测试异常: ' + (err?.message || '网络异常') });
+    } finally {
+      setIsTestingImage(false);
+    }
   };
 
   const handleResetPrompt = () => {
@@ -523,6 +592,9 @@ export default function AdminPage() {
 
 4. 【现代 UI 样式与毛玻璃支持】：
    沙箱已支持 Tailwind 类名，你可以在 HTML 中直接使用优雅的现代类名（如 \`backdrop-blur-md bg-slate-900/80 rounded-2xl shadow-2xl\` 等）。
+
+5. 【AI 实时图像生成超能力（按需调用）】：
+   沙箱全局内置了异步函数 \`await window.generateImage(prompt)\`，返回可直接用于 \`<img>\`、CSS \`backgroundImage\` 或 Canvas 绘制的图片 URL（底层自动对接系统图片模型，无需任何密钥）。仅当学生明确需要 AI 生成插画、背景图、角色贴图或创意海报时调用，并在加载期间给出优雅占位提示。
 
 【代码架构与运行铁律】
 1. 【多文件解耦标准】：
@@ -893,6 +965,9 @@ export default function AdminPage() {
                         <span className="text-2xl sm:text-3xl font-black text-white font-mono tracking-tight drop-shadow-sm">
                           {savedModel || config.model_name || '未配置'}
                         </span>
+                        <span className="text-xs px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-700 text-teal-300 font-mono">
+                          图片模型: {savedImageModel || config.image_model_name || 'agnes-image-2.1-flash'}
+                        </span>
                         <span className="text-xs sm:text-sm text-slate-300 font-medium">
                           通道：{getChannelInfo(savedBaseUrl).name}
                         </span>
@@ -900,16 +975,16 @@ export default function AdminPage() {
 
                       <p className="text-xs text-slate-400 flex items-center space-x-1.5">
                         <CheckCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        <span>学生在工作台输入自然语言指令时，系统将直接由上述模型驱动并生成 Web 应用代码。</span>
+                        <span>学生在工作台输入自然语言指令时，系统将直接由上述模型驱动并生成 Web 应用代码与按需图像。</span>
                       </p>
                     </div>
 
                     <div className="flex flex-col sm:flex-row md:flex-col items-start md:items-end gap-2.5 shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-800">
-                      {config.model_name !== savedModel ? (
+                      {config.model_name !== savedModel || config.image_model_name !== savedImageModel ? (
                         <div className="flex flex-col items-start md:items-end gap-1.5">
                           <span className="px-3 py-1 bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded-xl text-xs font-medium flex items-center space-x-1.5">
                             <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                            <span>已选新模型：<strong className="font-mono text-white">{config.model_name}</strong> (未下发)</span>
+                            <span>已选新配置：<strong className="font-mono text-white">{config.model_name}</strong> (未下发)</span>
                           </span>
                           <button
                             type="button"
@@ -963,7 +1038,7 @@ export default function AdminPage() {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div className="flex items-center space-x-2 text-xs font-bold text-amber-300">
                         <Key className="w-4 h-4 text-amber-400 shrink-0" />
-                        <span>快速填写 / 更新 API Key（即使是免费模型 glm-4-flash 也需要您本人的有效 Key）</span>
+                        <span>快速填写 / 更新 API Key（即使是免费模型 glm-4-flash 也需要对应平台的有效 Key）</span>
                       </div>
                       {config.base_url.includes('bigmodel.cn') && (
                         <a
@@ -972,7 +1047,7 @@ export default function AdminPage() {
                           rel="noopener noreferrer"
                           className="text-xs text-emerald-400 hover:text-emerald-300 hover:underline font-medium shrink-0"
                         >
-                          免费申请智谱 API Key ↗
+                          免费申请智谱官方 Key (ID.Secret格式) ↗
                         </a>
                       )}
                     </div>
@@ -981,7 +1056,7 @@ export default function AdminPage() {
                         type={showApiKey ? 'text' : 'password'}
                         value={config.api_key}
                         onChange={(e) => setConfig({ ...config, api_key: e.target.value })}
-                        placeholder="请在此粘贴您的有效 API Key（例如：xxxxxxxx.yyyyyyyy）"
+                        placeholder="智谱 Key 形如 xxxxxxxx.yyyyyyyy；硅基/中转站 Key 形如 sk-xxxxxx"
                         className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none focus:border-emerald-500"
                       />
                       <button
@@ -1001,6 +1076,37 @@ export default function AdminPage() {
                         <span>保存并测试连通</span>
                       </button>
                     </div>
+
+                    {/* Live format mismatch warning + inline Base URL / Model editor for sk- keys */}
+                    {config.api_key.trim().startsWith('sk-') && config.base_url.includes('bigmodel.cn') && (
+                      <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 space-y-2">
+                        <div className="font-semibold text-rose-300 flex items-center space-x-1.5">
+                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                          <span>
+                            格式提醒：智谱官方端点 (open.bigmodel.cn) 不支持 <code className="font-mono text-white">sk-</code> 开头的 Key！
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-rose-200/90 leading-relaxed">
+                          智谱官方 Key 中间带有一个英文句号 <code className="font-mono text-white">.</code>。如果您的 <code className="font-mono text-white">sk-</code> Key 来自第三方中转站（OneAPI/NewAPI）或硅基流动，请在下方同步填入该平台对应的 Base URL 和模型名称：
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={config.base_url}
+                            onChange={(e) => setConfig({ ...config, base_url: e.target.value })}
+                            placeholder="中转站/服务商 Base URL，如 https://api.siliconflow.cn/v1/"
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                          <input
+                            type="text"
+                            value={config.model_name}
+                            onChange={(e) => setConfig({ ...config, model_name: e.target.value })}
+                            placeholder="模型名称，如 glm-4-flash 或 THUDM/glm-4-9b-chat"
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1042,10 +1148,46 @@ export default function AdminPage() {
                         {testResult.message}
                       </div>
                     </div>
-                    {testResult.message.includes('身份验证失败') && (
+                    {testResult.imageUrl && (
+                      <div className="pt-2 border-t border-emerald-500/20 flex items-center gap-3">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={testResult.imageUrl}
+                          alt="测试生图结果"
+                          className="w-16 h-16 rounded-xl object-cover border border-emerald-500/40 bg-slate-950"
+                        />
+                        <span className="text-xs text-emerald-200">
+                          图片模型生成预览成功，学生创作中调用 <code className="font-mono text-white">window.generateImage()</code> 可直接使用。
+                        </span>
+                      </div>
+                    )}
+                    {testResult.detectedProvider && (
+                      <div className="pt-2 border-t border-rose-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <span className="text-emerald-200 text-xs">
+                          ✨ 自动探测到该 Key 可直接用于 <strong>{testResult.detectedProvider.name}</strong>：
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = {
+                              ...config,
+                              base_url: testResult.detectedProvider!.base_url,
+                              model_name: testResult.detectedProvider!.model_name,
+                            };
+                            setConfig(next);
+                            handleSaveConfig(next);
+                          }}
+                          className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 flex items-center space-x-1.5 shadow"
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                          <span>一键切换为 {testResult.detectedProvider.name} 并保存</span>
+                        </button>
+                      </div>
+                    )}
+                    {(testResult.message.includes('身份验证失败') || testResult.message.includes('令牌已过期')) && (
                       <div className="pt-2 border-t border-rose-500/20 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-rose-200 text-xs">
-                          当前 API Key 在智谱开放平台未通过鉴权，请重新生成或复制有效 Key：
+                          当前 API Key 在对应平台未通过鉴权，如需使用智谱免费 glm-4-flash 请前往获取带点号(.)的智谱 Key：
                         </span>
                         <a
                           href="https://open.bigmodel.cn/usercenter/apikeys"
@@ -1111,6 +1253,17 @@ export default function AdminPage() {
                       </button>
                       <button
                         type="button"
+                        onClick={() => setModelCategoryFilter('agnes')}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                          modelCategoryFilter === 'agnes'
+                            ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        ⭐ Agnes AI (默认)
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setModelCategoryFilter('coding_plan')}
                         className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer flex items-center space-x-1 ${
                           modelCategoryFilter === 'coding_plan'
@@ -1160,6 +1313,7 @@ export default function AdminPage() {
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                     {MODEL_CANDIDATES.filter((m) => {
                       if (modelCategoryFilter === 'all') return true;
+                      if (modelCategoryFilter === 'agnes') return m.provider === 'agnes';
                       if (modelCategoryFilter === 'coding_plan') return m.provider === 'coding_plan';
                       if (modelCategoryFilter === 'glm_free') return m.provider === 'glm_free';
                       if (modelCategoryFilter === 'deepseek') return m.provider === 'deepseek';
@@ -1321,6 +1475,9 @@ export default function AdminPage() {
                           }}
                           className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-500 cursor-pointer"
                         >
+                          <optgroup label="⭐ Agnes AI Hub (系统默认开箱通道)">
+                            <option value="agnes-2.5-flash">Agnes-2.5-Flash (系统默认 · 文本/代码)</option>
+                          </optgroup>
                           <optgroup label="⚡ 智谱 Coding Plan (包季/包月专属)">
                             <option value="glm-5.3-flash">GLM-5.3-Flash (推荐首选 · 极速出代码)</option>
                             <option value="glm-5.3">GLM-5.3 (旗舰思考版 · 深度长链逻辑)</option>
@@ -1335,6 +1492,7 @@ export default function AdminPage() {
                             <option value="deepseek-reasoner">DeepSeek-R1 (推理思考)</option>
                           </optgroup>
                           <optgroup label="其它主流提供商">
+                            <option value="THUDM/glm-4-9b-chat">硅基流动 GLM-4-9B (免费 · 支持 sk- Key)</option>
                             <option value="Qwen/Qwen2.5-Coder-7B-Instruct">硅基流动 Qwen2.5-Coder-7B</option>
                             <option value="qwen2.5-coder">本地 Ollama (完全离线)</option>
                           </optgroup>
@@ -1345,13 +1503,38 @@ export default function AdminPage() {
                           type="text"
                           value={config.model_name}
                           onChange={(e) => setConfig({ ...config, model_name: e.target.value })}
-                          placeholder="可直接在此修改或输入任意模型代号"
+                          placeholder="可直接在此修改或输入文本模型代号"
                           className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-white font-mono focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
                         />
+
+                        <div className="pt-2 space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300 flex items-center justify-between">
+                            <span className="flex items-center space-x-1.5">
+                              <Sparkles className="w-3.5 h-3.5 text-teal-400" />
+                              <span>Image Model Name (图片生成模型)</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleTestImageConnection}
+                              disabled={isTestingImage}
+                              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-teal-300 rounded-lg text-[11px] font-medium border border-slate-700 transition flex items-center space-x-1 cursor-pointer"
+                            >
+                              {isTestingImage ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                              <span>{isTestingImage ? '生图测试中...' : '测试图片模型'}</span>
+                            </button>
+                          </label>
+                          <input
+                            type="text"
+                            value={config.image_model_name}
+                            onChange={(e) => setConfig({ ...config, image_model_name: e.target.value })}
+                            placeholder="例如 agnes-image-2.1-flash"
+                            className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-white font-mono focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
+                          />
+                        </div>
                       </div>
 
                       <p className="text-[11px] text-slate-500">
-                        当前您的季度套餐推荐选用：<span className="text-emerald-400 font-mono font-semibold">glm-5.3-flash</span>
+                        系统默认配置：文本 <span className="text-emerald-400 font-mono font-semibold">agnes-2.5-flash</span> · 图片 <span className="text-teal-400 font-mono font-semibold">agnes-image-2.1-flash</span>
                       </p>
                     </div>
                   </div>

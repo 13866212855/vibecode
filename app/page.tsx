@@ -84,7 +84,7 @@ export default function StudentWorkbench() {
   const [currentHtml, setCurrentHtml] = useState<string>('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showSourceCode, setShowSourceCode] = useState(false);
-  const [modelName, setModelName] = useState('glm-4-flash');
+  const [modelName, setModelName] = useState('agnes-2.5-flash');
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [copySuccess, setCopySuccess] = useState(false);
 
@@ -515,6 +515,31 @@ ${externalLibs}
       }
       anim();
     } catch(e) {}
+  };
+
+  // 6b. Server-Proxied AI Image Generation Superpower (Agnes Image / OpenAI Images)
+  window.generateImage = async function(prompt, opts) {
+    opts = opts || {};
+    var origin = '';
+    try {
+      if (window.parent && window.parent.location && window.parent.location.origin && window.parent.location.origin !== 'null') {
+        origin = window.parent.location.origin;
+      }
+    } catch(e) {}
+    var resp = await fetch(origin + '/api/image/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: String(prompt || ''),
+        size: opts.size || '1024x1024',
+        n: 1
+      })
+    });
+    var data = await resp.json().catch(function() { return {}; });
+    if (!resp.ok || !data.url) {
+      throw new Error(data.detail || '图片生成失败');
+    }
+    return data.url;
   };
 
   // 7. Universal Button & Restart Action Guardian (100% Responsive Restart)
