@@ -1,32 +1,56 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAllProjects, addProject } from '@/lib/projects';
+import {
+  getAllProjects,
+  addProject,
+  isAdminAuthHeader,
+  canViewProject,
+  sanitizeProjectForClient,
+  hashOwnerSecret,
+} from '@/lib/projects';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
-    const authorId = searchParams.get('authorId');
+    const authorIdFilter = searchParams.get('authorId');
     const category = searchParams.get('category');
     const search = searchParams.get('search')?.toLowerCase().trim();
     const sort = searchParams.get('sort') || 'newest'; // 'newest' | 'likes' | 'views'
     const featuredOnly = searchParams.get('featured') === 'true';
     const includeCode = searchParams.get('includeCode') === 'true';
+    const visibility = searchParams.get('visibility'); // 'public' | 'private'
 
-    let list = getAllProjects();
+    const isAdmin = isAdminAuthHeader(req.headers.get('authorization'));
+    const viewerAuthorId = req.headers.get('x-author-id');
+    const ownerSecret = req.headers.get('x-owner-secret');
 
-    if (authorId) {
-      list = list.filter(p => p.authorId === authorId);
+    // Enforce server-side privacy: private works are only returned to their verified owner or admin
+    let list = getAllProjects().filter((p) =>
+      canViewProject(p, { isAdmin, authorId: viewerAuthorId, ownerSecret })
+    );
+
+    if (visibility === 'public') {
+      list = list.filter((p) => p.isPublic !== false);
+    } else if (visibility === 'private') {
+      list = list.filter((p) => p.isPublic === false);
+    }
+
+    if (authorIdFilter) {
+      list = list.filter((p) => p.authorId === authorIdFilter);
     }
     if (category && category !== 'all') {
-      list = list.filter(p => p.category === category);
+      list = list.filter((p) => p.category === category);
     }
     if (featuredOnly) {
-      list = list.filter(p => p.featured);
+      list = list.filter((p) => p.featured && p.isPublic !== false);
     }
     if (search) {
-      list = list.filter(p => 
-        p.title.toLowerCase().includes(search) ||
-        p.author.toLowerCase().includes(search) ||
-        (p.description && p.description.toLowerCase().includes(search))
+      list = list.filter(
+        (p) =>
+          p.title.toLowerCase().includes(search) ||
+          p.author.toLowerCase().includes(search) ||
+          (p.description && p.description.toLowerCase().includes(search))
       );
     }
 
@@ -38,14 +62,13 @@ export async function GET(req: NextRequest) {
       list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     }
 
-    // Unless includeCode is true, we can return a lighter payload
-    const result = list.map(p => {
-      if (includeCode) return p;
-      const { code, ...rest } = p;
+    const result = list.map((p) => {
+      const safe = sanitizeProjectForClient(p);
+      if (includeCode) return safe;
+      const { code, ...rest } = safe;
       return {
         ...rest,
         codeLength: code ? code.length : 0,
-        // include small preview snippet
         hasCode: !!code,
       };
     });
@@ -63,7 +86,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { title, description, author, authorId, code, category, tags } = body;
+    const { title, description, author, authorId, code, category, tags, isPublic, ownerSecret } = body;
 
     if (!title || typeof title !== 'string' || title.trim().length === 0) {
       return NextResponse.json({ success: false, error: '作品标题不能为空' }, { status: 400 });
@@ -73,9 +96,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: '代码内容不能为空' }, { status: 400 });
     }
 
-    const cleanAuthor = (author && typeof author === 'string' && author.trim()) ? author.trim() : '匿名同学';
-    const cleanAuthorId = (authorId && typeof authorId === 'string') ? authorId : 'anonymous';
+    const cleanAuthor = author && typeof author === 'string' && author.trim() ? author.trim() : '匿名同学';
+    const cleanAuthorId = authorId && typeof authorId === 'string' && authorId.trim() ? authorId.trim() : 'anonymous';
     const cleanCategory = ['game', 'tool', 'art', 'music', 'other'].includes(category) ? category : 'game';
+    const cleanIsPublic = typeof isPublic === 'boolean' ? isPublic : true;
+    const cleanOwnerSecret =
+      typeof ownerSecret === 'string' && ownerSecret.trim().length >= 8 ? ownerSecret.trim() : '';
 
     const newProject = addProject({
       title: title.trim().slice(0, 50),
@@ -84,13 +110,17 @@ export async function POST(req: NextRequest) {
       authorId: cleanAuthorId,
       code: code.trim(),
       category: cleanCategory,
-      tags: Array.isArray(tags) ? tags.map(t => String(t).trim()).filter(Boolean).slice(0, 5) : [],
+      tags: Array.isArray(tags) ? tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5) : [],
+      isPublic: cleanIsPublic,
+      ownerSecretHash: cleanOwnerSecret ? hashOwnerSecret(cleanOwnerSecret) : undefined,
     });
 
     return NextResponse.json({
       success: true,
-      message: '作品上传成功！已同步至作品共享广场与教师后台',
-      project: newProject,
+      message: cleanIsPublic
+        ? '作品上传成功！已公开同步至作品共享广场'
+        : '作品已以私有模式上传至服务器（仅自己与教师归档可见）',
+      project: sanitizeProjectForClient(newProject),
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err?.message || 'Upload failed' }, { status: 500 });

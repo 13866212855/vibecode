@@ -22,6 +22,8 @@ import {
   Palette,
   Music,
   Wrench,
+  Globe,
+  Lock,
 } from 'lucide-react';
 
 interface Project {
@@ -35,6 +37,7 @@ interface Project {
   likes: number;
   views: number;
   featured?: boolean;
+  isPublic?: boolean;
   codeLength?: number;
   code?: string;
 }
@@ -49,9 +52,16 @@ export default function AdminProjectsTab() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
+  const getAdminHeaders = (): Record<string, string> => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
   const fetchProjects = async () => {
     try {
-      const res = await fetch('/api/projects?includeCode=false');
+      const res = await fetch('/api/projects?includeCode=false', {
+        headers: getAdminHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         setProjects(data.projects || []);
@@ -67,7 +77,9 @@ export default function AdminProjectsTab() {
     let ignore = false;
     async function load() {
       try {
-        const res = await fetch('/api/projects?includeCode=false');
+        const res = await fetch('/api/projects?includeCode=false', {
+          headers: getAdminHeaders(),
+        });
         if (res.ok) {
           const data = await res.json();
           if (!ignore) {
@@ -97,18 +109,42 @@ export default function AdminProjectsTab() {
     try {
       const res = await fetch(`/api/projects/${id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAdminHeaders() },
         body: JSON.stringify({ action: 'toggle_featured' }),
       });
+      const data = await res.json();
       if (res.ok) {
-        const data = await res.json();
         setProjects((prev) =>
           prev.map((p) => (p.id === id ? { ...p, featured: data.featured } : p))
         );
         showMsg(data.featured ? '已设为社团精选推荐！' : '已取消精选推荐');
+      } else {
+        showMsg(data.error || '操作失败', 'error');
       }
-    } catch (err) {
+    } catch {
       showMsg('操作失败', 'error');
+    }
+  };
+
+  const handleToggleVisibility = async (proj: Project) => {
+    const nextIsPublic = proj.isPublic === false;
+    try {
+      const res = await fetch(`/api/projects/${proj.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...getAdminHeaders() },
+        body: JSON.stringify({ action: 'set_visibility', isPublic: nextIsPublic }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === proj.id ? { ...p, isPublic: data.isPublic, featured: data.featured } : p
+          )
+        );
+        showMsg(data.isPublic ? '已调整为公开共享' : '已设为学生私有（广场不可见）');
+      }
+    } catch {
+      showMsg('调整共享权限失败', 'error');
     }
   };
 
@@ -116,7 +152,10 @@ export default function AdminProjectsTab() {
     if (!confirm(`确定要永久删除作品《${title}》吗？`)) return;
 
     try {
-      const res = await fetch(`/api/projects/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/projects/${id}`, {
+        method: 'DELETE',
+        headers: getAdminHeaders(),
+      });
       if (res.ok) {
         setProjects((prev) => prev.filter((p) => p.id !== id));
         showMsg(`作品《${title}》已删除`);
@@ -124,7 +163,7 @@ export default function AdminProjectsTab() {
           setPreviewProject(null);
         }
       }
-    } catch (err) {
+    } catch {
       showMsg('删除失败', 'error');
     }
   };
@@ -134,7 +173,9 @@ export default function AdminProjectsTab() {
     setPreviewLoading(true);
 
     try {
-      const res = await fetch(`/api/projects/${proj.id}`);
+      const res = await fetch(`/api/projects/${proj.id}`, {
+        headers: getAdminHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         setPreviewCode(data.project?.code || '');
@@ -149,7 +190,9 @@ export default function AdminProjectsTab() {
 
   const handleDownloadSingle = async (proj: Project) => {
     try {
-      const res = await fetch(`/api/projects/${proj.id}`);
+      const res = await fetch(`/api/projects/${proj.id}`, {
+        headers: getAdminHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.project?.code) {
@@ -163,8 +206,30 @@ export default function AdminProjectsTab() {
           showMsg('单文件 HTML 下载已触发');
         }
       }
-    } catch (err) {
+    } catch {
       showMsg('下载失败', 'error');
+    }
+  };
+
+  const handleExportAllZip = async () => {
+    try {
+      const res = await fetch('/api/projects/export?includePrivate=true', {
+        headers: getAdminHeaders(),
+      });
+      if (!res.ok) {
+        showMsg('打包下载失败', 'error');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `student-vibe-coding-projects-${Date.now()}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showMsg('全班作品打包下载已触发');
+    } catch {
+      showMsg('打包下载失败', 'error');
     }
   };
 
@@ -260,15 +325,15 @@ export default function AdminProjectsTab() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
 
-            <a
-              href="/api/projects/export"
-              download
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center space-x-2 transition shadow-sm"
-              title="将所有学生的单文件 HTML 打包成 ZIP 文件下载"
+            <button
+              type="button"
+              onClick={handleExportAllZip}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center space-x-2 transition shadow-sm cursor-pointer"
+              title="将所有学生的单文件 HTML 打包成 ZIP 文件下载（含共享与私有归档）"
             >
               <FileArchive className="w-4 h-4" />
               <span>一键打包下载全班作品 (ZIP)</span>
-            </a>
+            </button>
           </div>
         </div>
 
@@ -339,6 +404,17 @@ export default function AdminProjectsTab() {
                       <td className="py-3 px-4">
                         <div className="flex items-center space-x-2">
                           <span className="font-semibold text-white">{proj.title}</span>
+                          {proj.isPublic === false ? (
+                            <span className="text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.2 rounded font-medium flex items-center space-x-0.5">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>私有</span>
+                            </span>
+                          ) : (
+                            <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.2 rounded font-medium flex items-center space-x-0.5">
+                              <Globe className="w-2.5 h-2.5" />
+                              <span>共享</span>
+                            </span>
+                          )}
                           {proj.featured && (
                             <span className="text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.2 rounded font-medium flex items-center space-x-0.5">
                               <span>⭐</span>
@@ -397,6 +473,18 @@ export default function AdminProjectsTab() {
                           >
                             <Play className="w-3 h-3 fill-emerald-400" />
                             <span>试玩</span>
+                          </button>
+
+                          <button
+                            onClick={() => handleToggleVisibility(proj)}
+                            className={`p-1.5 rounded-lg border transition ${
+                              proj.isPublic === false
+                                ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                : 'bg-slate-800 border-slate-700 text-emerald-400 hover:bg-slate-700'
+                            }`}
+                            title={proj.isPublic === false ? '当前学生私有，点击转为公开共享' : '当前公开共享，点击设为私有'}
+                          >
+                            {proj.isPublic === false ? <Lock className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
                           </button>
 
                           <button

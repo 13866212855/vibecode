@@ -26,7 +26,10 @@ import {
   Layers,
   Check,
   ChevronRight,
+  Globe,
+  Lock,
 } from 'lucide-react';
+import { getAuthorCredentials } from '@/lib/author-client';
 
 export interface ProjectItem {
   id: string;
@@ -44,6 +47,7 @@ export interface ProjectItem {
   likes: number;
   views: number;
   featured?: boolean;
+  isPublic?: boolean;
 }
 
 interface ProjectGalleryModalProps {
@@ -77,12 +81,9 @@ export default function ProjectGalleryModal({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'newest' | 'likes' | 'views'>('newest');
-  const [currentAuthorId] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('vibe_author_id') || '';
-    }
-    return '';
-  });
+  const [authorCreds] = useState(() => getAuthorCredentials());
+  const currentAuthorId = authorCreds.authorId;
+  const ownerSecret = authorCreds.ownerSecret;
   const [likedMap, setLikedMap] = useState<Record<string, boolean>>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -102,31 +103,12 @@ export default function ProjectGalleryModal({
 
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
-  const fetchProjects = useCallback(async () => {
-    try {
-      const params = new URLSearchParams();
-      if (activeTab === 'my' && currentAuthorId) {
-        params.set('authorId', currentAuthorId);
-      }
-      if (activeTab === 'featured') {
-        params.set('featured', 'true');
-      }
-      if (selectedCategory !== 'all') {
-        params.set('category', selectedCategory);
-      }
-      params.set('sort', sortBy);
-
-      const res = await fetch(`/api/projects?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setProjects(data.projects || []);
-      }
-    } catch {
-      // Gracefully handle network error
-    } finally {
-      setLoading(false);
-    }
-  }, [activeTab, currentAuthorId, selectedCategory, sortBy]);
+  const authHeaders = useCallback((): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (currentAuthorId) h['X-Author-Id'] = currentAuthorId;
+    if (ownerSecret) h['X-Owner-Secret'] = ownerSecret;
+    return h;
+  }, [currentAuthorId, ownerSecret]);
 
   useEffect(() => {
     let ignore = false;
@@ -134,18 +116,14 @@ export default function ProjectGalleryModal({
       const load = async () => {
         try {
           const params = new URLSearchParams();
-          if (activeTab === 'my' && currentAuthorId) {
-            params.set('authorId', currentAuthorId);
-          }
-          if (activeTab === 'featured') {
-            params.set('featured', 'true');
-          }
           if (selectedCategory !== 'all') {
             params.set('category', selectedCategory);
           }
           params.set('sort', sortBy);
 
-          const res = await fetch(`/api/projects?${params.toString()}`);
+          const res = await fetch(`/api/projects?${params.toString()}`, {
+            headers: authHeaders(),
+          });
           if (res.ok) {
             const data = await res.json();
             if (!ignore) {
@@ -165,7 +143,7 @@ export default function ProjectGalleryModal({
     return () => {
       ignore = true;
     };
-  }, [isOpen, activeTab, currentAuthorId, selectedCategory, sortBy]);
+  }, [isOpen, selectedCategory, sortBy, authHeaders]);
 
   const handleLike = async (e: React.MouseEvent, proj: ProjectItem) => {
     e.stopPropagation();
@@ -180,9 +158,44 @@ export default function ProjectGalleryModal({
     localStorage.setItem('vibe_liked_projects', JSON.stringify(newLiked));
 
     try {
-      await fetch(`/api/projects/${proj.id}/like`, { method: 'POST' });
+      await fetch(`/api/projects/${proj.id}/like`, {
+        method: 'POST',
+        headers: authHeaders(),
+      });
     } catch {
       // Like failure handled gracefully
+    }
+  };
+
+  const handleToggleVisibility = async (e: React.MouseEvent, proj: ProjectItem) => {
+    e.stopPropagation();
+    const nextIsPublic = proj.isPublic === false;
+    try {
+      const res = await fetch(`/api/projects/${proj.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders(),
+        },
+        body: JSON.stringify({ action: 'set_visibility', isPublic: nextIsPublic }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === proj.id
+              ? { ...p, isPublic: data.isPublic, featured: data.featured }
+              : p
+          )
+        );
+        if (previewProject?.id === proj.id) {
+          setPreviewProject((prev) =>
+            prev ? { ...prev, isPublic: data.isPublic, featured: data.featured } : prev
+          );
+        }
+      }
+    } catch {
+      alert('切换共享权限失败，请重试');
     }
   };
 
@@ -191,7 +204,10 @@ export default function ProjectGalleryModal({
     if (!confirm('确定要删除这个作品吗？')) return;
 
     try {
-      const res = await fetch(`/api/projects/${projId}`, { method: 'DELETE' });
+      const res = await fetch(`/api/projects/${projId}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
       if (res.ok) {
         setProjects((prev) => prev.filter((p) => p.id !== projId));
         if (previewProject?.id === projId) {
@@ -208,7 +224,9 @@ export default function ProjectGalleryModal({
     setLoadingCode(true);
 
     try {
-      const res = await fetch(`/api/projects/${proj.id}`);
+      const res = await fetch(`/api/projects/${proj.id}`, {
+        headers: authHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.project && data.project.code) {
@@ -225,8 +243,7 @@ export default function ProjectGalleryModal({
 
   const handleDownload = (e: React.MouseEvent, proj: ProjectItem) => {
     e.stopPropagation();
-    // fetch single project code if not present
-    fetch(`/api/projects/${proj.id}`)
+    fetch(`/api/projects/${proj.id}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((data) => {
         if (data.project?.code) {
@@ -242,7 +259,7 @@ export default function ProjectGalleryModal({
   };
 
   const handleLoadIntoWorkbench = (proj: ProjectItem) => {
-    fetch(`/api/projects/${proj.id}`)
+    fetch(`/api/projects/${proj.id}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((data) => {
         if (data.project) {
@@ -253,7 +270,7 @@ export default function ProjectGalleryModal({
   };
 
   const handleRemix = (proj: ProjectItem) => {
-    fetch(`/api/projects/${proj.id}`)
+    fetch(`/api/projects/${proj.id}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((data) => {
         if (data.project && onRemixProject) {
@@ -264,6 +281,10 @@ export default function ProjectGalleryModal({
   };
 
   const filteredProjects = projects.filter((p) => {
+    if (activeTab === 'all' && p.isPublic === false) return false;
+    if (activeTab === 'featured' && (!p.featured || p.isPublic === false)) return false;
+    if (activeTab === 'my' && p.authorId !== currentAuthorId) return false;
+
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase().trim();
     return (
@@ -273,6 +294,7 @@ export default function ProjectGalleryModal({
     );
   });
 
+  const publicCount = projects.filter((p) => p.isPublic !== false).length;
   const myCount = projects.filter((p) => p.authorId === currentAuthorId).length;
 
   const isDark = theme === 'dark';
@@ -339,7 +361,7 @@ export default function ProjectGalleryModal({
               <h2 className="text-sm font-bold flex items-center space-x-2">
                 <span>社团作品共享广场</span>
                 <span className="text-[10px] bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 px-2 py-0.5 rounded font-mono font-medium">
-                  {projects.length} 个作品收录
+                  {publicCount} 个共享作品
                 </span>
               </h2>
               <p className="text-[11px] opacity-70">
@@ -533,6 +555,12 @@ export default function ProjectGalleryModal({
                               <span>精选</span>
                             </span>
                           )}
+                          {proj.isPublic === false && (
+                            <span className="text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.2 rounded font-medium flex items-center space-x-0.5">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>私有</span>
+                            </span>
+                          )}
                           {isMyOwn && (
                             <span className="text-[10px] bg-teal-500/10 text-teal-400 border border-teal-500/20 px-1.5 py-0.2 rounded font-medium">
                               我的
@@ -586,13 +614,27 @@ export default function ProjectGalleryModal({
                       {/* Quick Buttons */}
                       <div className="flex items-center space-x-1">
                         {isMyOwn && (
-                          <button
-                            onClick={(e) => handleDelete(e, proj.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-400 transition"
-                            title="删除我的作品"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <>
+                            <button
+                              onClick={(e) => handleToggleVisibility(e, proj)}
+                              className={`px-1.5 py-1 rounded-md border text-[10px] font-medium flex items-center space-x-1 transition ${
+                                proj.isPublic === false
+                                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                              }`}
+                              title={proj.isPublic === false ? '当前为私有（仅自己可见），点击转为公开共享' : '当前为公开共享，点击设为私有'}
+                            >
+                              {proj.isPublic === false ? <Lock className="w-2.5 h-2.5" /> : <Globe className="w-2.5 h-2.5" />}
+                              <span>{proj.isPublic === false ? '转公开' : '共享中'}</span>
+                            </button>
+                            <button
+                              onClick={(e) => handleDelete(e, proj.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-400 transition"
+                              title="删除我的作品"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         )}
                         <button
                           onClick={(e) => handleDownload(e, proj)}
@@ -652,6 +694,20 @@ export default function ProjectGalleryModal({
                 </div>
 
                 <div className="flex items-center space-x-2">
+                  {previewProject.authorId === currentAuthorId && (
+                    <button
+                      onClick={(e) => handleToggleVisibility(e, previewProject)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center space-x-1 transition ${
+                        previewProject.isPublic === false
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
+                          : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      {previewProject.isPublic === false ? <Lock className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+                      <span>{previewProject.isPublic === false ? '私有 · 点击公开' : '公开 · 设为私有'}</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={() => handleLoadIntoWorkbench(previewProject)}
                     className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition shadow"

@@ -1,26 +1,36 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import JSZip from 'jszip';
-import { getAllProjects } from '@/lib/projects';
+import { getAllProjects, isAdminAuthHeader } from '@/lib/projects';
 
-export async function GET() {
+export const dynamic = 'force-dynamic';
+
+export async function GET(req: NextRequest) {
   try {
-    const projects = getAllProjects();
+    const isAdmin = isAdminAuthHeader(req.headers.get('authorization'));
+    const includePrivate = req.nextUrl.searchParams.get('includePrivate') === 'true';
+
+    // Only authenticated admin explicitly requesting includePrivate receives non-shared works
+    const projects = getAllProjects().filter((p) => {
+      if (isAdmin && includePrivate) return true;
+      return p.isPublic !== false;
+    });
+
     const zip = new JSZip();
 
-    // Create an index readme
     let readme = '# 社团学生氛围编程（Vibe Coding）作品集\n\n';
     readme += `导出时间: ${new Date().toLocaleString('zh-CN')}\n`;
     readme += `作品总计: ${projects.length} 个\n\n`;
-    readme += '| 序号 | 作品名称 | 作者 | 类别 | 上传时间 | 点赞 |\n';
-    readme += '| :--- | :--- | :--- | :--- | :--- | :--- |\n';
+    readme += '| 序号 | 作品名称 | 作者 | 类别 | 共享状态 | 上传时间 | 点赞 |\n';
+    readme += '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n';
 
     projects.forEach((proj, idx) => {
       const safeAuthor = (proj.author || '匿名').replace(/[\\/:*?"<>|]/g, '_');
       const safeTitle = (proj.title || '未命名作品').replace(/[\\/:*?"<>|]/g, '_');
       const filename = `${String(idx + 1).padStart(2, '0')}_${safeAuthor}_${safeTitle}.html`;
+      const visLabel = proj.isPublic === false ? '仅自己可见(私有)' : '公开共享';
 
       zip.file(`作品集/${filename}`, proj.code);
-      readme += `| ${idx + 1} | ${proj.title} | ${proj.author} | ${proj.category} | ${new Date(proj.createdAt).toLocaleDateString()} | ${proj.likes} |\n`;
+      readme += `| ${idx + 1} | ${proj.title} | ${proj.author} | ${proj.category} | ${visLabel} | ${new Date(proj.createdAt).toLocaleDateString()} | ${proj.likes} |\n`;
     });
 
     zip.file('作品集清单说明.md', readme);
@@ -28,7 +38,7 @@ export async function GET() {
     const buffer = await zip.generateAsync({
       type: 'nodebuffer',
       compression: 'DEFLATE',
-      compressionOptions: { level: 6 }
+      compressionOptions: { level: 6 },
     });
 
     const filename = `student-vibe-coding-projects-${Date.now()}.zip`;

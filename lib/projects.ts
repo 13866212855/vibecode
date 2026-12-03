@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 
 export interface StudentProject {
   id: string;
@@ -15,6 +16,8 @@ export interface StudentProject {
   likes: number;
   views: number;
   featured?: boolean;
+  isPublic?: boolean;
+  ownerSecretHash?: string;
 }
 
 const dataDir = path.join(process.cwd(), 'data');
@@ -35,6 +38,7 @@ const SEED_PROJECTS: StudentProject[] = [
     likes: 28,
     views: 114,
     featured: true,
+    isPublic: true,
     code: `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -237,6 +241,7 @@ const SEED_PROJECTS: StudentProject[] = [
     likes: 42,
     views: 189,
     featured: true,
+    isPublic: true,
     code: `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -367,8 +372,61 @@ export function getProjectById(id: string): StudentProject | null {
   return projects.find(p => p.id === id) || null;
 }
 
-export function addProject(project: Omit<StudentProject, 'id' | 'createdAt' | 'updatedAt' | 'likes' | 'views'>): StudentProject {
+export function hashOwnerSecret(secret: string): string {
+  return crypto.createHash('sha256').update(secret).digest('hex');
+}
+
+export function isAdminAuthHeader(authHeader?: string | null): boolean {
+  return Boolean(authHeader && authHeader.includes('vibe_token_'));
+}
+
+export function verifyProjectOwner(
+  project: StudentProject,
+  authorId?: string | null,
+  ownerSecret?: string | null
+): boolean {
+  if (!authorId || project.authorId !== authorId) return false;
+  if (project.ownerSecretHash) {
+    if (!ownerSecret) return false;
+    const candidateHash = hashOwnerSecret(ownerSecret);
+    const expectedBuf = Buffer.from(project.ownerSecretHash, 'utf8');
+    const candidateBuf = Buffer.from(candidateHash, 'utf8');
+    if (expectedBuf.length !== candidateBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, candidateBuf);
+  }
+  return true;
+}
+
+export function canViewProject(
+  project: StudentProject,
+  ctx: { isAdmin: boolean; authorId?: string | null; ownerSecret?: string | null }
+): boolean {
+  if (project.isPublic !== false) return true;
+  if (ctx.isAdmin) return true;
+  return verifyProjectOwner(project, ctx.authorId, ctx.ownerSecret);
+}
+
+export function canManageProject(
+  project: StudentProject,
+  ctx: { isAdmin: boolean; authorId?: string | null; ownerSecret?: string | null }
+): boolean {
+  if (ctx.isAdmin) return true;
+  return verifyProjectOwner(project, ctx.authorId, ctx.ownerSecret);
+}
+
+export function sanitizeProjectForClient(project: StudentProject): Omit<StudentProject, 'ownerSecretHash'> & { isPublic: boolean } {
+  const { ownerSecretHash: _ignored, ...rest } = project;
+  return {
+    ...rest,
+    isPublic: project.isPublic !== false,
+  };
+}
+
+export function addProject(
+  project: Omit<StudentProject, 'id' | 'createdAt' | 'updatedAt' | 'likes' | 'views'>
+): StudentProject {
   const projects = getAllProjects();
+  const isPublic = project.isPublic !== false;
   const newProj: StudentProject = {
     ...project,
     id: 'proj_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
@@ -377,6 +435,7 @@ export function addProject(project: Omit<StudentProject, 'id' | 'createdAt' | 'u
     likes: 0,
     views: 1,
     featured: false,
+    isPublic,
   };
   projects.unshift(newProj);
   saveProjects(projects);
@@ -405,15 +464,35 @@ export function incrementProjectViews(id: string): number {
   return 0;
 }
 
-export function toggleFeatureProject(id: string): boolean {
+export function toggleFeatureProject(id: string): { featured: boolean; blockedPrivate?: boolean } {
   const projects = getAllProjects();
   const proj = projects.find(p => p.id === id);
   if (proj) {
+    if (proj.isPublic === false) {
+      proj.featured = false;
+      saveProjects(projects);
+      return { featured: false, blockedPrivate: true };
+    }
     proj.featured = !proj.featured;
     saveProjects(projects);
-    return !!proj.featured;
+    return { featured: !!proj.featured };
   }
-  return false;
+  return { featured: false };
+}
+
+export function setProjectVisibility(id: string, isPublic: boolean): StudentProject | null {
+  const projects = getAllProjects();
+  const proj = projects.find(p => p.id === id);
+  if (proj) {
+    proj.isPublic = isPublic;
+    proj.updatedAt = Date.now();
+    if (!isPublic) {
+      proj.featured = false;
+    }
+    saveProjects(projects);
+    return proj;
+  }
+  return null;
 }
 
 export function deleteProject(id: string): boolean {

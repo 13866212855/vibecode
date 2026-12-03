@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   X,
   CloudUpload,
@@ -11,8 +11,10 @@ import {
   Wrench,
   Palette,
   Music,
-  FolderPlus,
+  Globe,
+  Lock,
 } from 'lucide-react';
+import { getAuthorCredentials } from '@/lib/author-client';
 
 interface UploadProjectModalProps {
   isOpen: boolean;
@@ -42,20 +44,13 @@ export default function UploadProjectModal({
     }
     return '';
   });
-  const [authorId, setAuthorId] = useState(() => {
-    if (typeof window !== 'undefined') {
-      let storedId = localStorage.getItem('vibe_author_id');
-      if (!storedId) {
-        storedId = 'stu_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36);
-        localStorage.setItem('vibe_author_id', storedId);
-      }
-      return storedId;
-    }
-    return '';
-  });
+  const [authorCreds] = useState(() => getAuthorCredentials());
+  const authorId = authorCreds.authorId;
+  const ownerSecret = authorCreds.ownerSecret;
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<'game' | 'tool' | 'art' | 'music' | 'other'>('game');
+  const [isPublic, setIsPublic] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successProj, setSuccessProj] = useState<any>(null);
@@ -66,6 +61,7 @@ export default function UploadProjectModal({
     if (isOpen) {
       setSuccessProj(null);
       setErrorMsg('');
+      setIsPublic(true);
       if (defaultTitle) {
         setTitle(defaultTitle);
       } else {
@@ -123,6 +119,8 @@ export default function UploadProjectModal({
           description: description.trim(),
           author: authorName.trim(),
           authorId: authorId || 'anonymous',
+          ownerSecret,
+          isPublic,
           code: finalCode,
           category: category,
           tags: [
@@ -169,12 +167,20 @@ export default function UploadProjectModal({
             <div>
               <h3 className="text-sm font-bold flex items-center space-x-1.5">
                 <span>上传作品到社团服务器</span>
-                <span className="text-[10px] bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 px-1.5 py-0.2 rounded font-mono">
-                  公开展出
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded font-mono border ${
+                    isPublic
+                      ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                      : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                  }`}
+                >
+                  {isPublic ? '公开共享' : '仅自己可见'}
                 </span>
               </h3>
               <p className="text-[11px] opacity-70">
-                上传后将收录进作品共享广场，同学和老师均可在线浏览试玩
+                {isPublic
+                  ? '上传后将收录进作品共享广场，同学和老师均可在线浏览试玩与下载'
+                  : '上传至服务器私有保存，仅自己（在“我的作品”中）和老师可见，其他同学不可查看或下载'}
               </p>
             </div>
           </div>
@@ -197,7 +203,9 @@ export default function UploadProjectModal({
             <div className="space-y-1">
               <h4 className="text-base font-bold text-emerald-500">🎉 作品上传成功！</h4>
               <p className="text-xs opacity-80">
-                《{successProj.title}》已成功保存至服务器，所有人现在均可在【作品广场】中体验试玩！
+                {successProj.isPublic !== false
+                  ? `《${successProj.title}》已公开保存至服务器，所有人现在均可在【作品广场】中观看、试玩和下载！`
+                  : `《${successProj.title}》已设为私有保存至服务器，其他同学无法观看或下载，您可随时在【我的作品】中载入或更改共享权限！`}
               </p>
             </div>
 
@@ -208,6 +216,12 @@ export default function UploadProjectModal({
             >
               <div>作品编号: <span className="text-emerald-500">{successProj.id}</span></div>
               <div>作者署名: <span className="font-semibold">{successProj.author}</span></div>
+              <div>
+                共享权限:{' '}
+                <span className={successProj.isPublic !== false ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                  {successProj.isPublic !== false ? '🌐 公开共享（所有人可看可下载）' : '🔒 私有保存（仅自己可见）'}
+                </span>
+              </div>
               <div>分类标签: <span>{successProj.category}</span> · {lineCount} 行代码</div>
             </div>
 
@@ -317,6 +331,57 @@ export default function UploadProjectModal({
                     : 'bg-slate-50 border-slate-300 focus:border-emerald-600 text-slate-900'
                 }`}
               />
+            </div>
+
+            {/* Sharing Visibility Permission Selector */}
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">共享权限设置</label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsPublic(true)}
+                  className={`p-3 rounded-xl border text-left transition flex items-start space-x-2.5 cursor-pointer ${
+                    isPublic
+                      ? 'bg-emerald-500/10 border-emerald-500 text-emerald-400 shadow-sm'
+                      : isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  <Globe className={`w-4 h-4 mt-0.5 shrink-0 ${isPublic ? 'text-emerald-400' : 'opacity-60'}`} />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold flex items-center space-x-1.5">
+                      <span>公开共享</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-medium">
+                        默认
+                      </span>
+                    </div>
+                    <p className="text-[11px] opacity-75 leading-snug">
+                      允许其他同学观看、试玩与下载源码
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsPublic(false)}
+                  className={`p-3 rounded-xl border text-left transition flex items-start space-x-2.5 cursor-pointer ${
+                    !isPublic
+                      ? 'bg-amber-500/10 border-amber-500 text-amber-400 shadow-sm'
+                      : isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  <Lock className={`w-4 h-4 mt-0.5 shrink-0 ${!isPublic ? 'text-amber-400' : 'opacity-60'}`} />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold">私有（不允许其他人看到）</div>
+                    <p className="text-[11px] opacity-75 leading-snug">
+                      仅自己与教师后台可见，其他人不可看/不可下载
+                    </p>
+                  </div>
+                </button>
+              </div>
             </div>
 
             {/* Code summary badge */}
