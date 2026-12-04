@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   X,
   CloudUpload,
@@ -41,18 +41,14 @@ export default function UploadProjectModal({
   const finalCode = code || currentCode || '';
   const { user } = useSession();
   const [authorName, setAuthorName] = useState(() => {
+    const sessionName = (user?.name || user?.username || '').trim();
+    if (sessionName) return sessionName;
     if (typeof window !== 'undefined') {
       return localStorage.getItem('vibe_author_name') || '';
     }
     return '';
   });
 
-  // 已登录时自动填入署名：优先使用平台姓名，其次用户名；仍允许手动修改
-  useEffect(() => {
-    if (!isOpen) return;
-    const sessionName = (user?.name || user?.username || '').trim();
-    if (sessionName) setAuthorName(sessionName);
-  }, [isOpen, user]);
   const [authorCreds] = useState(() => getAuthorCredentials());
   const authorId = authorCreds.authorId;
   const ownerSecret = authorCreds.ownerSecret;
@@ -71,6 +67,8 @@ export default function UploadProjectModal({
       setSuccessProj(null);
       setErrorMsg('');
       setIsPublic(true);
+      const sessionName = (user?.name || user?.username || '').trim();
+      if (sessionName) setAuthorName(sessionName);
       if (defaultTitle) {
         setTitle(defaultTitle);
       } else {

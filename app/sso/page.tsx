@@ -19,7 +19,9 @@ export default function SsoPage() {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
 
     if (!token) {
-      setMessage('未收到平台登录凭证，请先登录个性化学习平台。');
+      Promise.resolve().then(() => {
+        setMessage('未收到平台登录凭证，请先登录个性化学习平台。');
+      });
       return;
     }
 

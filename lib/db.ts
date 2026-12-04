@@ -91,6 +91,14 @@ export function getMemberByUsername(username: string): MemberRow | undefined {
   return getDb().prepare('SELECT * FROM members WHERE platform_username = ? OR id = ?').get(username, `mem-local-${username}`) as MemberRow | undefined;
 }
 
+export function getClaimedSuperadmin(): MemberRow | undefined {
+  return getDb()
+    .prepare(
+      "SELECT * FROM members WHERE role = 'superadmin' AND disabled = 0 AND password_hash IS NOT NULL AND password_hash != '' ORDER BY created_at ASC LIMIT 1"
+    )
+    .get() as MemberRow | undefined;
+}
+
 export function listMembers(): MemberRow[] {
   return getDb().prepare('SELECT * FROM members ORDER BY created_at ASC').all() as MemberRow[];
 }

@@ -64,8 +64,25 @@ export default function PlatformAdminPanel() {
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let ignore = false;
+    Promise.all([
+      fetch('/api/admin/platform/status', { cache: 'no-store' }),
+      fetch('/api/admin/platform/classes', { cache: 'no-store' }),
+      fetch('/api/admin/platform/members', { cache: 'no-store' }),
+    ])
+      .then(async ([s, c, m]) => {
+        if (ignore) return;
+        if (s.ok) setStatus((await s.json()).status);
+        if (c.ok) setClasses((await c.json()).platformClasses || []);
+        if (m.ok) setMembers((await m.json()).members || []);
+      })
+      .catch(() => {
+        if (!ignore) setMessage('读取平台对接状态失败，请检查服务是否运行');
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   const post = async (url: string, body?: unknown, method = 'POST') => {
     setBusy(true);

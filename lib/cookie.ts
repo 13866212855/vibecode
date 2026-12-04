@@ -1,22 +1,37 @@
-import type { NextResponse } from 'next/server';
+import type { NextRequest, NextResponse } from 'next/server';
 import { SESSION_COOKIE } from '@/lib/jwt';
 import { getSessionMaxAgeSeconds } from '@/lib/platform/config';
 
-export function setSessionCookie(res: NextResponse, token: string): void {
+function isHttpsRequest(req?: NextRequest): boolean {
+  if (process.env.HTTPS === 'true') return true;
+  if (!req) return false;
+  const forwardedProto = req.headers.get('x-forwarded-proto');
+  if (forwardedProto) {
+    const first = forwardedProto.split(',')[0]?.trim().toLowerCase();
+    if (first === 'https') return true;
+  }
+  return req.nextUrl?.protocol === 'https:';
+}
+
+export function setSessionCookie(res: NextResponse, token: string, req?: NextRequest): void {
+  const https = isHttpsRequest(req);
   res.cookies.set(SESSION_COOKIE, token, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.HTTPS === 'true',
+    sameSite: https ? 'none' : 'lax',
+    secure: https,
+    ...(https ? { partitioned: true } : {}),
     path: '/',
     maxAge: getSessionMaxAgeSeconds(),
   });
 }
 
-export function clearSessionCookie(res: NextResponse): void {
+export function clearSessionCookie(res: NextResponse, req?: NextRequest): void {
+  const https = isHttpsRequest(req);
   res.cookies.set(SESSION_COOKIE, '', {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.HTTPS === 'true',
+    sameSite: https ? 'none' : 'lax',
+    secure: https,
+    ...(https ? { partitioned: true } : {}),
     path: '/',
     maxAge: 0,
   });

@@ -21,6 +21,8 @@ export interface AuthConfig {
   studentDirectLogin: 'warn' | 'deny' | 'allow';
   registrationEnabled: boolean;
   memberManagement: boolean;
+  superadminNeedsSetup?: boolean;
+  superadminUsername?: string;
 }
 
 interface SessionContextValue {
@@ -40,10 +42,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/session', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        setUser((data.user as SessionUser) || null);
+      const [cfgRes, sessRes] = await Promise.all([
+        fetch('/api/auth/config', { cache: 'no-store' }),
+        fetch('/api/auth/session', { cache: 'no-store' }),
+      ]);
+      if (cfgRes.ok) {
+        const cfgData = await cfgRes.json().catch(() => null);
+        if (cfgData) setConfig(cfgData as AuthConfig);
+      }
+      if (sessRes.ok) {
+        const sessData = await sessRes.json();
+        setUser((sessData.user as SessionUser) || null);
       } else {
         setUser(null);
       }
@@ -56,17 +65,25 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let ignore = false;
-    fetch('/api/auth/config', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!ignore && data) setConfig(data as AuthConfig);
+    Promise.all([
+      fetch('/api/auth/config', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/auth/session', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([cfgData, sessData]) => {
+        if (ignore) return;
+        if (cfgData) setConfig(cfgData as AuthConfig);
+        setUser((sessData?.user as SessionUser) || null);
       })
-      .catch(() => undefined);
-    refresh();
+      .catch(() => {
+        if (!ignore) setUser(null);
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
     return () => {
       ignore = true;
     };
-  }, [refresh]);
+  }, []);
 
   const logout = useCallback(async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);

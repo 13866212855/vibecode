@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
       username: result.session.username,
       message: '超级管理员身份验证成功',
     });
-    setSessionCookie(res, result.token);
+    setSessionCookie(res, result.token, req);
     return res;
   } catch (error) {
     return authErrorResponse(error);

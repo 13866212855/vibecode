@@ -8,7 +8,9 @@ const PUBLIC_PATHS = new Set([
   '/api/auth/sso',
   '/api/auth/login',
   '/api/auth/local-login',
+  '/api/auth/setup-superadmin',
   '/api/auth/logout',
+  '/api/admin/login',
 ]);
 
 function json(status: number, detail: string): NextResponse {
@@ -40,6 +42,9 @@ function isTrustedOrigin(req: NextRequest): boolean {
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    if (!isTrustedOrigin(req)) return json(403, '请求来源校验失败');
+  }
   if (PUBLIC_PATHS.has(pathname)) return NextResponse.next();
 
   const session = await verifySession(req.cookies.get(SESSION_COOKIE)?.value);

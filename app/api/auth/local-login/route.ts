@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
 
     const result = await localSuperadminLogin(username, password);
     const res = NextResponse.json({ success: true, user: result.session });
-    setSessionCookie(res, result.token);
+    setSessionCookie(res, result.token, req);
     return res;
   } catch (error) {
     return authErrorResponse(error);

@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server';
+import { isSuperadminConfigured } from '@/lib/local-login';
 import {
   getAuthMode,
   getPlatformRegisterUrl,
   getPlatformWebUrl,
   getSsoEntryUrl,
   getStudentDirectLogin,
+  getSuperadminUsername,
   isSsoEnabled,
 } from '@/lib/platform/config';
 
+export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export function GET() {
@@ -23,6 +26,8 @@ export function GET() {
       studentDirectLogin: getStudentDirectLogin(),
       registrationEnabled: mode === 'local',
       memberManagement: mode === 'local',
+      superadminNeedsSetup: !isSuperadminConfigured(),
+      superadminUsername: getSuperadminUsername(),
     },
     { headers: { 'Cache-Control': 'no-store' } }
   );

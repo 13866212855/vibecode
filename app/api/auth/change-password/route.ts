@@ -2,12 +2,12 @@ import fs from 'fs';
 import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getMemberById } from '@/lib/db';
+import { resolveActiveSuperadminHash } from '@/lib/local-login';
 import { hashPassword, verifyPassword } from '@/lib/password';
 import { platformChangePassword, platformLogin } from '@/lib/platform/client';
-import { getSuperadminPasswordHash } from '@/lib/platform/config';
+import { getEnvSuperadminPasswordHash } from '@/lib/platform/config';
 import { AuthError, mapPlatformError } from '@/lib/platform/errors';
 import { checkRateLimit } from '@/lib/rate-limit';
-import { getClientIp } from '@/lib/request';
 import { authErrorResponse, requireSession } from '@/lib/session';
 
 export const runtime = 'nodejs';
@@ -31,7 +31,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (session.role === 'superadmin') {
-      if (!verifyPassword(oldPassword, getSuperadminPasswordHash())) {
+      const currentHash = resolveActiveSuperadminHash();
+      if (!currentHash || !verifyPassword(oldPassword, currentHash)) {
         throw new AuthError(400, 'INVALID_PASSWORD', '原密码不正确');
       }
       const nextHash = hashPassword(newPassword);
@@ -42,14 +43,16 @@ export async function POST(req: NextRequest) {
         session.sub
       );
       const envPath = path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), '.env');
-      let text = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
-      text = text.replace(/^SUPERADMIN_PASSWORD_HASH=.*$/m, `SUPERADMIN_PASSWORD_HASH=${nextHash}`);
-      if (!text.includes('SUPERADMIN_PASSWORD_HASH=')) {
-        text += `${text.endsWith('\n') || text.length === 0 ? '' : '\n'}SUPERADMIN_PASSWORD_HASH=${nextHash}\n`;
+      if (fs.existsSync(envPath) || getEnvSuperadminPasswordHash()) {
+        let text = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
+        text = text.replace(/^SUPERADMIN_PASSWORD_HASH=.*$/m, `SUPERADMIN_PASSWORD_HASH=${nextHash}`);
+        if (!text.includes('SUPERADMIN_PASSWORD_HASH=')) {
+          text += `${text.endsWith('\n') || text.length === 0 ? '' : '\n'}SUPERADMIN_PASSWORD_HASH=${nextHash}\n`;
+        }
+        fs.mkdirSync(path.dirname(envPath), { recursive: true });
+        fs.writeFileSync(envPath, text.replace(/\r?\n/g, '\r\n'), 'utf-8');
+        process.env.SUPERADMIN_PASSWORD_HASH = nextHash;
       }
-      fs.mkdirSync(path.dirname(envPath), { recursive: true });
-      fs.writeFileSync(envPath, text.replace(/\r?\n/g, '\r\n'), 'utf-8');
-      process.env.SUPERADMIN_PASSWORD_HASH = nextHash;
       return NextResponse.json({ success: true, message: '超级管理员密码已更新，重启后继续生效' });
     }
 

@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
         classIds: result.session.classIds,
       },
     });
-    setSessionCookie(res, result.token);
+    setSessionCookie(res, result.token, req);
     return res;
   } catch (error) {
     return authErrorResponse(error);

@@ -57,7 +57,11 @@ export async function PUT(req: NextRequest) {
        VALUES (?, NULL, ?, NULL, NULL, NULL, ?, ?, NULL, 0, ?, ?, ?)`
     ).run(id, username, name, role, hashPassword(password), now, now);
     audit(session.sub, 'platform.create_local_member', { id, role });
-    return NextResponse.json({ success: true, member: db.prepare('SELECT * FROM members WHERE id = ?').get(id) });
+    const created = db.prepare('SELECT * FROM members WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (created && 'password_hash' in created) {
+      delete created.password_hash;
+    }
+    return NextResponse.json({ success: true, member: created });
   } catch (error) {
     return authErrorResponse(error);
   }

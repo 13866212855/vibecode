@@ -39,26 +39,44 @@ export function getPlatformTimeoutMs(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 6000;
 }
 
+const globalForConfig = globalThis as unknown as {
+  __vibeFallbackJwtSecret?: string;
+};
+
+function generateInMemorySecret(): string {
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function getJwtSecret(): string {
-  const secret = process.env.JWT_SECRET;
-  if (!secret || secret.length < 16) {
-    throw new Error('JWT_SECRET 未配置或过短，请在数据卷 .env 中设置至少 16 位随机密钥');
+  const secret = process.env.JWT_SECRET?.trim();
+  if (secret && secret.length >= 16 && !secret.startsWith('replace-with-')) {
+    return secret;
   }
-  return secret;
+  if (!globalForConfig.__vibeFallbackJwtSecret) {
+    globalForConfig.__vibeFallbackJwtSecret = generateInMemorySecret();
+  }
+  return globalForConfig.__vibeFallbackJwtSecret;
 }
 
 export function getSuperadminUsername(): string {
   return (process.env.SUPERADMIN_USERNAME || 'admin').trim();
 }
 
-export function getSuperadminPasswordHash(): string {
-  const hash = process.env.SUPERADMIN_PASSWORD_HASH;
-  if (!hash || hash.length < 20) {
-    throw new Error('SUPERADMIN_PASSWORD_HASH 未配置，请使用 npm run hash-password 生成后写入数据卷 .env');
+export function getEnvSuperadminPasswordHash(): string | null {
+  const hash = process.env.SUPERADMIN_PASSWORD_HASH?.trim();
+  if (!hash || hash.length < 20 || hash.startsWith('replace-with-')) {
+    return null;
   }
   return hash;
+}
+
+export function getSuperadminPasswordHash(): string | null {
+  return getEnvSuperadminPasswordHash();
 }
 
 export function getSessionMaxAgeSeconds(): number {
   return 60 * 60 * 24 * 7;
 }
+

@@ -186,7 +186,8 @@ export default function AdminPage() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'config' | 'lan' | 'docker' | 'projects' | 'platform'>('config');
-  const { config: authConfig } = useSession();
+  const { config: authConfig, refresh: refreshSession, logout: logoutSession } = useSession();
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [config, setConfig] = useState({
     base_url: 'https://apihub.agnes-ai.com/v1/',
     api_key: '',
@@ -240,10 +241,8 @@ export default function AdminPage() {
 
   const runConnectionCheck = useCallback(
     async (
-      targetCfg: { base_url: string; api_key: string; model_name: string },
-      tokenOverride?: string
+      targetCfg: { base_url: string; api_key: string; model_name: string }
     ): Promise<{ success: boolean; message: string }> => {
-      const token = tokenOverride || (typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null);
       if (!targetCfg.api_key || !targetCfg.api_key.trim()) {
         const resObj = {
           success: false,
@@ -261,7 +260,6 @@ export default function AdminPage() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
             base_url: targetCfg.base_url,
@@ -287,15 +285,11 @@ export default function AdminPage() {
     []
   );
 
-  const loadConfig = useCallback(async (tokenOverride?: string): Promise<boolean> => {
-    const token = tokenOverride || (typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null);
-    if (!token) return false;
-
+  const loadConfig = useCallback(async (): Promise<boolean> => {
     setIsLoadingConfig(true);
     for (let retry = 0; retry < 3; retry++) {
       try {
         const res = await fetch('/api/admin/config', {
-          headers: { Authorization: `Bearer ${token}` },
           cache: 'no-store',
         });
         if (res.ok) {
@@ -326,21 +320,15 @@ export default function AdminPage() {
                   : '尚未配置 API Key。请填写有效的 API Key。',
               });
             } else {
-              runConnectionCheck(
-                {
-                  base_url: data.base_url || 'https://apihub.agnes-ai.com/v1/',
-                  api_key: data.api_key,
-                  model_name: data.model_name || 'agnes-2.5-flash',
-                },
-                token
-              );
+              runConnectionCheck({
+                base_url: data.base_url || 'https://apihub.agnes-ai.com/v1/',
+                api_key: data.api_key,
+                model_name: data.model_name || 'agnes-2.5-flash',
+              });
             }
             return true;
           }
         } else if (res.status === 401) {
-          if (typeof window !== 'undefined') {
-            localStorage.removeItem('vibe_admin_token');
-          }
           setIsLoggedIn(false);
           setIsLoadingConfig(false);
           return false;
@@ -410,19 +398,32 @@ export default function AdminPage() {
     }
     if (loginLoading) return;
 
-    const trimmedUser = username.trim();
-    const trimmedPass = password.trim();
+    const needsSetup = Boolean(authConfig?.superadminNeedsSetup);
+    const trimmedUser = (needsSetup ? authConfig?.superadminUsername || username : username).trim();
+    const trimmedPass = password;
 
-    if (!trimmedUser || !trimmedPass) {
+    if (!trimmedUser || !trimmedPass.trim()) {
       setLoginError('请输入管理员账号和密码');
       return;
+    }
+
+    if (needsSetup) {
+      if (trimmedPass.length < 6) {
+        setLoginError('管理员密码长度至少为 6 位');
+        return;
+      }
+      if (trimmedPass !== confirmPassword) {
+        setLoginError('两次输入的密码不一致');
+        return;
+      }
     }
 
     setLoginLoading(true);
     setLoginError('');
 
     try {
-      const res = await fetch('/api/admin/login', {
+      const endpoint = needsSetup ? '/api/auth/setup-superadmin' : '/api/admin/login';
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: trimmedUser, password: trimmedPass }),
@@ -430,6 +431,7 @@ export default function AdminPage() {
       const data = await res.json();
       if (res.ok && data.success) {
         setLoginSuccess(true);
+        await refreshSession();
         setTimeout(() => {
           setIsLoggedIn(true);
           setLoginSuccess(false);
@@ -446,9 +448,10 @@ export default function AdminPage() {
   };
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    await logoutSession();
     setIsLoggedIn(false);
     setPassword('');
+    setConfirmPassword('');
     setLoginError('');
   };
 
@@ -456,13 +459,11 @@ export default function AdminPage() {
     setIsSaving(true);
     setTestResult(null);
     const targetConfig = overrideConfig || config;
-    const token = typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null;
     try {
       const res = await fetch('/api/admin/config', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(targetConfig),
       });
@@ -473,7 +474,7 @@ export default function AdminPage() {
         setSavedModel(savedCfg.model_name);
         setSavedImageModel(savedCfg.image_model_name || 'agnes-image-2.1-flash');
         setSavedBaseUrl(savedCfg.base_url);
-        const checkRes = await runConnectionCheck(savedCfg, token || undefined);
+        const checkRes = await runConnectionCheck(savedCfg);
         if (checkRes.success) {
           setTestResult({
             success: true,
@@ -535,7 +536,6 @@ export default function AdminPage() {
   };
 
   const handleTestImageConnection = async () => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null;
     setIsTestingImage(true);
     setTestResult(null);
     try {
@@ -543,7 +543,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           base_url: config.base_url,
@@ -717,14 +716,16 @@ export default function AdminPage() {
                   <ShieldCheck className="w-7 h-7 text-emerald-400" />
                 </div>
                 <h2 className="text-xl font-bold text-white tracking-tight">
-                  教师管理员身份验证
+                  {authConfig?.superadminNeedsSetup ? '首次初始化管理员密码' : '教师管理员身份验证'}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  请验证管理凭据后访问社团配置与管控平台
+                  {authConfig?.superadminNeedsSetup
+                    ? '当前尚未设置超级管理员密码，请先设置初始密码以锁定控制台'
+                    : '请验证管理凭据后访问社团配置与管控平台'}
                 </p>
               </div>
 
-              {/* Login Form */}
+              {/* Login / First-run Setup Form */}
               <form onSubmit={handleLogin} className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-300">
@@ -736,8 +737,9 @@ export default function AdminPage() {
                     </div>
                     <input
                       type="text"
-                      value={username}
+                      value={authConfig?.superadminNeedsSetup ? authConfig.superadminUsername || 'admin' : username}
                       onChange={(e) => setUsername(e.target.value)}
+                      readOnly={Boolean(authConfig?.superadminNeedsSetup)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') handleLogin(e);
                       }}
@@ -751,7 +753,7 @@ export default function AdminPage() {
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-300">
-                    管理员密码
+                    {authConfig?.superadminNeedsSetup ? '设置初始密码（至少 6 位）' : '管理员密码'}
                   </label>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
@@ -765,8 +767,8 @@ export default function AdminPage() {
                         if (e.key === 'Enter') handleLogin(e);
                       }}
                       required
-                      placeholder="请输入管理员密码"
-                      autoComplete="current-password"
+                      placeholder={authConfig?.superadminNeedsSetup ? '请输入至少 6 位初始密码' : '请输入管理员密码'}
+                      autoComplete={authConfig?.superadminNeedsSetup ? 'new-password' : 'current-password'}
                       className="w-full bg-slate-950/90 border border-slate-800 rounded-xl pl-10 pr-11 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition"
                     />
                     <button
@@ -784,6 +786,28 @@ export default function AdminPage() {
                     </button>
                   </div>
                 </div>
+
+                {authConfig?.superadminNeedsSetup && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-300">
+                      确认初始密码
+                    </label>
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        required
+                        placeholder="再次输入密码"
+                        autoComplete="new-password"
+                        className="w-full bg-slate-950/90 border border-slate-800 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {/* Error Banner */}
                 {loginError && (
@@ -805,13 +829,12 @@ export default function AdminPage() {
                 <button
                   type="submit"
                   disabled={loginLoading || loginSuccess}
-                  onClick={handleLogin}
                   className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-semibold rounded-xl text-sm transition-all shadow-lg shadow-emerald-950 flex items-center justify-center space-x-2 active:scale-[0.99] cursor-pointer"
                 >
                   {loginLoading ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>正在验证凭据...</span>
+                      <span>{authConfig?.superadminNeedsSetup ? '正在初始化...' : '正在验证凭据...'}</span>
                     </>
                   ) : loginSuccess ? (
                     <>
@@ -819,7 +842,7 @@ export default function AdminPage() {
                       <span>验证通过</span>
                     </>
                   ) : (
-                    <span>登 录 管 理 后 台</span>
+                    <span>{authConfig?.superadminNeedsSetup ? '完成初始化并进入控制台' : '登 录 管 理 后 台'}</span>
                   )}
                 </button>
               </form>
