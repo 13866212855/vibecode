@@ -5,21 +5,13 @@ import {
   incrementProjectViews,
   toggleFeatureProject,
   setProjectVisibility,
-  isAdminAuthHeader,
   canViewProject,
   canManageProject,
   sanitizeProjectForClient,
 } from '@/lib/projects';
+import { getProjectContext } from '@/lib/project-auth';
 
 export const dynamic = 'force-dynamic';
-
-function extractAuthContext(req: NextRequest) {
-  return {
-    isAdmin: isAdminAuthHeader(req.headers.get('authorization')),
-    authorId: req.headers.get('x-author-id'),
-    ownerSecret: req.headers.get('x-owner-secret'),
-  };
-}
 
 export async function GET(
   req: NextRequest,
@@ -32,7 +24,7 @@ export async function GET(
       return NextResponse.json({ success: false, error: '作品不存在或已被删除' }, { status: 404 });
     }
 
-    const ctx = extractAuthContext(req);
+    const ctx = await getProjectContext(req);
     if (!canViewProject(project, ctx)) {
       return NextResponse.json(
         { success: false, error: '该作品已设为私有，未对其他人开放观看和下载' },
@@ -64,7 +56,7 @@ export async function DELETE(
       return NextResponse.json({ success: false, error: '作品未找到' }, { status: 404 });
     }
 
-    const ctx = extractAuthContext(req);
+    const ctx = await getProjectContext(req);
     if (!canManageProject(project, ctx)) {
       return NextResponse.json({ success: false, error: '无权删除他人作品' }, { status: 403 });
     }
@@ -87,7 +79,7 @@ export async function PATCH(
       return NextResponse.json({ success: false, error: '作品未找到' }, { status: 404 });
     }
 
-    const ctx = extractAuthContext(req);
+    const ctx = await getProjectContext(req);
     const body = await req.json();
 
     if (body.action === 'toggle_featured') {

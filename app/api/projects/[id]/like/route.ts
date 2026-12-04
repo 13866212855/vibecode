@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getProjectById, likeProject, isAdminAuthHeader, canViewProject } from '@/lib/projects';
+import { getProjectById, likeProject, canViewProject } from '@/lib/projects';
+import { getProjectContext } from '@/lib/project-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,11 +15,7 @@ export async function POST(
       return NextResponse.json({ success: false, error: '作品不存在' }, { status: 404 });
     }
 
-    const allowed = canViewProject(project, {
-      isAdmin: isAdminAuthHeader(req.headers.get('authorization')),
-      authorId: req.headers.get('x-author-id'),
-      ownerSecret: req.headers.get('x-owner-secret'),
-    });
+    const allowed = canViewProject(project, await getProjectContext(req));
 
     if (!allowed) {
       return NextResponse.json({ success: false, error: '无权访问私有作品' }, { status: 403 });

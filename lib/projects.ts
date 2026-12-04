@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import type { ProjectAuthContext } from '@/lib/project-auth';
+import { teacherCanViewProject } from '@/lib/project-auth';
 
 export interface StudentProject {
   id: string;
@@ -18,9 +20,11 @@ export interface StudentProject {
   featured?: boolean;
   isPublic?: boolean;
   ownerSecretHash?: string;
+  memberId?: string;
+  classId?: string | null;
 }
 
-const dataDir = path.join(process.cwd(), 'data');
+const dataDir = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const projectsFilePath = path.join(dataDir, 'projects.json');
 
 // Initial seed projects so the gallery is never empty and demonstrates high-quality works immediately
@@ -376,10 +380,6 @@ export function hashOwnerSecret(secret: string): string {
   return crypto.createHash('sha256').update(secret).digest('hex');
 }
 
-export function isAdminAuthHeader(authHeader?: string | null): boolean {
-  return Boolean(authHeader && authHeader.includes('vibe_token_'));
-}
-
 export function verifyProjectOwner(
   project: StudentProject,
   authorId?: string | null,
@@ -397,21 +397,47 @@ export function verifyProjectOwner(
   return true;
 }
 
-export function canViewProject(
-  project: StudentProject,
-  ctx: { isAdmin: boolean; authorId?: string | null; ownerSecret?: string | null }
-): boolean {
+export function canViewProject(project: StudentProject, ctx: ProjectAuthContext): boolean {
+  if (ctx.isSuperadmin) return true;
+  if (project.memberId || project.classId) {
+    if (ctx.memberId && project.memberId === ctx.memberId) return true;
+    if (ctx.isAdmin && teacherCanViewProject(ctx, project)) return true;
+    return false;
+  }
   if (project.isPublic !== false) return true;
-  if (ctx.isAdmin) return true;
   return verifyProjectOwner(project, ctx.authorId, ctx.ownerSecret);
 }
 
-export function canManageProject(
-  project: StudentProject,
-  ctx: { isAdmin: boolean; authorId?: string | null; ownerSecret?: string | null }
-): boolean {
-  if (ctx.isAdmin) return true;
+export function canManageProject(project: StudentProject, ctx: ProjectAuthContext): boolean {
+  if (ctx.isSuperadmin) return true;
+  if (project.memberId || project.classId) {
+    return Boolean(ctx.memberId && project.memberId === ctx.memberId);
+  }
   return verifyProjectOwner(project, ctx.authorId, ctx.ownerSecret);
+}
+
+export function claimProjectsForMember(input: {
+  memberId: string;
+  classId?: string | null;
+  authorId: string;
+  ownerSecret?: string | null;
+}): number {
+  const { memberId, classId, authorId, ownerSecret } = input;
+  if (!memberId || !authorId) return 0;
+  const projects = getAllProjects();
+  let claimed = 0;
+  for (const project of projects) {
+    if (project.memberId || project.authorId !== authorId) continue;
+    if (project.ownerSecretHash && (!ownerSecret || hashOwnerSecret(ownerSecret) !== project.ownerSecretHash)) {
+      continue;
+    }
+    project.memberId = memberId;
+    if (classId) project.classId = classId;
+    project.updatedAt = Date.now();
+    claimed += 1;
+  }
+  if (claimed > 0) saveProjects(projects);
+  return claimed;
 }
 
 export function sanitizeProjectForClient(project: StudentProject): Omit<StudentProject, 'ownerSecretHash'> & { isPublic: boolean } {

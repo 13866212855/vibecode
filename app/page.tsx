@@ -43,6 +43,8 @@ import {
 import UploadProjectModal from '@/components/UploadProjectModal';
 import ProjectGalleryModal, { ProjectItem } from '@/components/ProjectGalleryModal';
 import SourceCodeEditorModal from '@/components/SourceCodeEditorModal';
+import { useSession } from '@/components/session-provider';
+import { getAuthorCredentials } from '@/lib/author-client';
 import {
   ProjectFiles,
   decomposeHtmlToProject,
@@ -87,6 +89,21 @@ export default function StudentWorkbench() {
   const [modelName, setModelName] = useState('agnes-2.5-flash');
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [copySuccess, setCopySuccess] = useState(false);
+  const { config, user, logout, refresh: refreshSession } = useSession();
+  const claimDone = useRef(false);
+
+  useEffect(() => {
+    if (!user || claimDone.current) return;
+    claimDone.current = true;
+    const { authorId, ownerSecret } = getAuthorCredentials();
+    fetch('/api/members/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ authorId, ownerSecret }),
+    })
+      .then(() => refreshSession())
+      .catch(() => undefined);
+  }, [user, refreshSession]);
 
   // Theme & Skin states (Requirement 1: 首页添加皮肤设置 有亮/暗两种)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
@@ -1429,6 +1446,35 @@ ${externalLibs}
           >
             <Trash2 className="w-3.5 h-3.5 text-slate-400" />
             <span className="hidden md:inline">新建</span>
+          </button>
+
+          {user && (
+            <div className="flex items-center space-x-1.5" title={`已登录：${user.name || user.username}`}>
+              <User className="w-3.5 h-3.5 text-emerald-500" />
+              <span className="hidden md:inline text-xs text-slate-500">
+                {(user.name || user.username).slice(0, 12)}
+                {user.role === 'superadmin' ? ' · 超管' : user.role === 'teacher' ? ' · 教师' : ''}
+              </span>
+            </div>
+          )}
+          {config?.mode === 'platform' && config.ssoEnabled && (
+            <a
+              href={config.ssoEntryUrl}
+              title="返回个性化学习平台"
+              className="p-1.5 rounded-xl border transition text-slate-500 hover:text-slate-900 bg-slate-100 border-slate-300"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+          <button
+            onClick={async () => {
+              await logout();
+              window.location.href = '/login';
+            }}
+            title="退出登录"
+            className="p-1.5 rounded-xl border transition text-slate-500 hover:text-slate-900 bg-slate-100 border-slate-300"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
 
           <Link

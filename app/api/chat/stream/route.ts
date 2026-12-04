@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getConfig, sanitizeApiKey, isExpiredDemoKey } from '@/lib/config';
 import { enhanceStudentPrompt } from '@/lib/prompt-enhancer';
+import { requireSession, authErrorResponse } from '@/lib/session';
+import { aiRateLimitKey, checkRateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -38,6 +40,14 @@ function formatUpstreamError(status: number, errText: string, modelName: string,
 
 export async function POST(req: NextRequest) {
   try {
+    const session = await requireSession(req);
+    const limit = checkRateLimit(aiRateLimitKey(session.sub), 30, 60 * 1000);
+    if (!limit.ok) {
+      return NextResponse.json(
+        { detail: '请求过于频繁，请稍后再试' },
+        { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } }
+      );
+    }
     const { messages, temperature = 0.7, max_tokens = 8192 } = await req.json();
 
     const config = getConfig();
@@ -181,6 +191,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (error: any) {
+    if (error?.status === 401 || error?.status === 403) return authErrorResponse(error);
     console.error('Chat stream error:', error);
     const msg =
       error?.name === 'AbortError'

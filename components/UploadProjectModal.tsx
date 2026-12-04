@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   CloudUpload,
@@ -15,6 +15,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { getAuthorCredentials } from '@/lib/author-client';
+import { useSession } from '@/components/session-provider';
 
 interface UploadProjectModalProps {
   isOpen: boolean;
@@ -38,12 +39,20 @@ export default function UploadProjectModal({
   onSuccess,
 }: UploadProjectModalProps) {
   const finalCode = code || currentCode || '';
+  const { user } = useSession();
   const [authorName, setAuthorName] = useState(() => {
     if (typeof window !== 'undefined') {
       return localStorage.getItem('vibe_author_name') || '';
     }
     return '';
   });
+
+  // 已登录时自动填入署名：优先使用平台姓名，其次用户名；仍允许手动修改
+  useEffect(() => {
+    if (!isOpen) return;
+    const sessionName = (user?.name || user?.username || '').trim();
+    if (sessionName) setAuthorName(sessionName);
+  }, [isOpen, user]);
   const [authorCreds] = useState(() => getAuthorCredentials());
   const authorId = authorCreds.authorId;
   const ownerSecret = authorCreds.ownerSecret;
@@ -271,7 +280,7 @@ export default function UploadProjectModal({
                   type="text"
                   value={authorName}
                   onChange={(e) => setAuthorName(e.target.value)}
-                  placeholder="例如：高二(1)班 张同学"
+                  placeholder={user?.name ? '已自动填写登录姓名，可修改' : '例如：高二(1)班 张同学'}
                   maxLength={30}
                   required
                   className={`w-full px-3 py-2 text-xs rounded-xl border transition outline-none ${

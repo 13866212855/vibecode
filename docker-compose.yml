@@ -14,12 +14,22 @@ services:
     volumes:
       # 挂载 config.json 配置文件，确保后台修改 API Key 或 Prompt 后，容器重启不丢失
       - ./config.json:/app/config.json
+      # 挂载 data 目录：作品 JSON、成员 SQLite 与本地密钥文件
+      - ./data:/app/data
     networks:
       - vibecode-net
+      - mynet
     environment:
       - HOSTNAME=0.0.0.0
       - PORT=3000
-      - JWT_SECRET=vibe-coding-club-secret-key-2026
+      - AUTH_MODE=${AUTH_MODE:-local}
+      - PLATFORM_BASE_URL=${PLATFORM_BASE_URL:-http://adaptive-learning-backend:3000}
+      - PLATFORM_WEB_URL=${PLATFORM_WEB_URL:-http://192.168.123.3:7669}
+      - PLATFORM_SSO_ENABLED=${PLATFORM_SSO_ENABLED:-false}
+      - PLATFORM_STUDENT_DIRECT_LOGIN=${PLATFORM_STUDENT_DIRECT_LOGIN:-warn}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be set}
+      - SUPERADMIN_USERNAME=${SUPERADMIN_USERNAME:-admin}
+      - SUPERADMIN_PASSWORD_HASH=${SUPERADMIN_PASSWORD_HASH:?SUPERADMIN_PASSWORD_HASH must be set}
 
 networks:
   # MTU 1400 专用桥接网络：规避 Docker Desktop(WSL2) 默认 1500 MTU 转发路径
@@ -28,3 +38,6 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.driver.mtu: "1400"
+  # 平台后端所在网络，部署前需先由平台容器创建
+  mynet:
+    external: true

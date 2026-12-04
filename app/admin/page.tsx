@@ -35,6 +35,8 @@ import {
   CheckCheck,
 } from 'lucide-react';
 import AdminProjectsTab from '@/components/AdminProjectsTab';
+import PlatformAdminPanel from '@/components/PlatformAdminPanel';
+import { useSession } from '@/components/session-provider';
 
 interface ModelCandidate {
   name: string;
@@ -183,7 +185,8 @@ export default function AdminPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'config' | 'lan' | 'docker' | 'projects'>('config');
+  const [activeTab, setActiveTab] = useState<'config' | 'lan' | 'docker' | 'projects' | 'platform'>('config');
+  const { config: authConfig } = useSession();
   const [config, setConfig] = useState({
     base_url: 'https://apihub.agnes-ai.com/v1/',
     api_key: '',
@@ -230,7 +233,10 @@ export default function AdminPage() {
 
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  const studentAccessUrl = `http://${teacherIp.trim() || '192.168.1.108'}:${serverPort.trim() || '8000'}/`;
+  const studentAccessUrl =
+    authConfig?.mode === 'platform' && authConfig.ssoEnabled
+      ? authConfig.ssoEntryUrl
+      : `http://${teacherIp.trim() || '192.168.1.108'}:${serverPort.trim() || '8000'}/`;
 
   const runConnectionCheck = useCallback(
     async (
@@ -356,29 +362,25 @@ export default function AdminPage() {
     return false;
   }, [runConnectionCheck]);
 
-  // Check login state on initial mount
+  // Check login state on initial mount (cookie-based session)
   useEffect(() => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null;
-    if (token) {
-      fetch('/api/admin/verify', {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      })
-        .then((r) => {
-          if (r.ok) {
-            setIsLoggedIn(true);
-            loadConfig(token);
-          } else {
-            if (typeof window !== 'undefined') {
-              localStorage.removeItem('vibe_admin_token');
-            }
-            setIsLoggedIn(false);
-          }
-        })
-        .catch(() => {
+    let ignore = false;
+    fetch('/api/admin/verify', { cache: 'no-store' })
+      .then((r) => {
+        if (ignore) return;
+        if (r.ok) {
+          setIsLoggedIn(true);
+          loadConfig();
+        } else {
           setIsLoggedIn(false);
-        });
-    }
+        }
+      })
+      .catch(() => {
+        if (!ignore) setIsLoggedIn(false);
+      });
+    return () => {
+      ignore = true;
+    };
   }, [loadConfig]);
 
   // Update QR code whenever URL changes or tab changes to 'lan'
@@ -426,15 +428,12 @@ export default function AdminPage() {
         body: JSON.stringify({ username: trimmedUser, password: trimmedPass }),
       });
       const data = await res.json();
-      if (res.ok && data.token) {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('vibe_admin_token', data.token);
-        }
+      if (res.ok && data.success) {
         setLoginSuccess(true);
         setTimeout(() => {
           setIsLoggedIn(true);
           setLoginSuccess(false);
-          loadConfig(data.token);
+          loadConfig();
         }, 300);
       } else {
         setLoginError(data.detail || '账号或密码错误，请核对后重试');
@@ -446,10 +445,8 @@ export default function AdminPage() {
     }
   };
 
-  const handleLogout = () => {
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('vibe_admin_token');
-    }
+  const handleLogout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     setIsLoggedIn(false);
     setPassword('');
     setLoginError('');
@@ -888,6 +885,18 @@ export default function AdminPage() {
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-bold">
                   管理
                 </span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('platform')}
+                className={`flex-1 min-w-[140px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium transition flex items-center justify-center space-x-2 ${
+                  activeTab === 'platform'
+                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-950 font-semibold'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>平台对接与成员管理</span>
               </button>
             </div>
 
@@ -1809,6 +1818,7 @@ export default function AdminPage() {
 
             {/* Tab 4: Student Projects Management */}
             {activeTab === 'projects' && <AdminProjectsTab />}
+            {activeTab === 'platform' && <PlatformAdminPanel />}
           </div>
         )}
       </main>

@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getConfig, saveConfig, isExpiredDemoKey } from '@/lib/config';
+import { getSession } from '@/lib/session';
 
 export const dynamic = 'force-dynamic';
 
-function checkAuth(req: NextRequest): boolean {
-  const auth = req.headers.get('authorization');
-  return Boolean(auth && auth.includes('vibe_token_'));
+async function checkAuth(req: NextRequest): Promise<boolean> {
+  const session = await getSession(req);
+  return session?.role === 'superadmin' || session?.role === 'teacher';
 }
 
 export async function GET(req: NextRequest) {
-  if (!checkAuth(req)) {
+  if (!(await checkAuth(req))) {
     return NextResponse.json({ detail: '请先登录管理员账号' }, { status: 401 });
   }
   const cfg = getConfig();
@@ -20,7 +21,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!checkAuth(req)) {
+  if (!(await checkAuth(req))) {
     return NextResponse.json({ detail: '请先登录管理员账号' }, { status: 401 });
   }
 

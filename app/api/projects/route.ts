@@ -2,11 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   getAllProjects,
   addProject,
-  isAdminAuthHeader,
   canViewProject,
   sanitizeProjectForClient,
   hashOwnerSecret,
 } from '@/lib/projects';
+import { getProjectContext, teacherCanViewProject } from '@/lib/project-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,14 +21,14 @@ export async function GET(req: NextRequest) {
     const includeCode = searchParams.get('includeCode') === 'true';
     const visibility = searchParams.get('visibility'); // 'public' | 'private'
 
-    const isAdmin = isAdminAuthHeader(req.headers.get('authorization'));
-    const viewerAuthorId = req.headers.get('x-author-id');
-    const ownerSecret = req.headers.get('x-owner-secret');
+    const ctx = await getProjectContext(req);
+    const scope = searchParams.get('scope');
 
     // Enforce server-side privacy: private works are only returned to their verified owner or admin
-    let list = getAllProjects().filter((p) =>
-      canViewProject(p, { isAdmin, authorId: viewerAuthorId, ownerSecret })
-    );
+    let list = getAllProjects().filter((p) => canViewProject(p, ctx));
+    if (scope === 'class' && ctx.isAdmin && !ctx.isSuperadmin) {
+      list = list.filter((p) => teacherCanViewProject(ctx, p));
+    }
 
     if (visibility === 'public') {
       list = list.filter((p) => p.isPublic !== false);
@@ -87,6 +87,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { title, description, author, authorId, code, category, tags, isPublic, ownerSecret } = body;
+    const ctx = await getProjectContext(req);
 
     if (!title || typeof title !== 'string' || title.trim().length === 0) {
       return NextResponse.json({ success: false, error: '作品标题不能为空' }, { status: 400 });
@@ -97,7 +98,10 @@ export async function POST(req: NextRequest) {
     }
 
     const cleanAuthor = author && typeof author === 'string' && author.trim() ? author.trim() : '匿名同学';
-    const cleanAuthorId = authorId && typeof authorId === 'string' && authorId.trim() ? authorId.trim() : 'anonymous';
+    const cleanAuthorId =
+      typeof authorId === 'string' && authorId.trim()
+        ? authorId.trim()
+        : ctx.memberId || 'anonymous';
     const cleanCategory = ['game', 'tool', 'art', 'music', 'other'].includes(category) ? category : 'game';
     const cleanIsPublic = typeof isPublic === 'boolean' ? isPublic : true;
     const cleanOwnerSecret =
@@ -113,6 +117,8 @@ export async function POST(req: NextRequest) {
       tags: Array.isArray(tags) ? tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5) : [],
       isPublic: cleanIsPublic,
       ownerSecretHash: cleanOwnerSecret ? hashOwnerSecret(cleanOwnerSecret) : undefined,
+      memberId: ctx.memberId || undefined,
+      classId: ctx.classIds[0] || null,
     });
 
     return NextResponse.json({

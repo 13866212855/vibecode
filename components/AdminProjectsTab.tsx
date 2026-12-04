@@ -52,16 +52,11 @@ export default function AdminProjectsTab() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  const getAdminHeaders = (): Record<string, string> => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('vibe_admin_token') : null;
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  };
+  const getAdminHeaders = (): Record<string, string> => ({});
 
   const fetchProjects = async () => {
     try {
-      const res = await fetch('/api/projects?includeCode=false', {
-        headers: getAdminHeaders(),
-      });
+      const res = await fetch('/api/projects?includeCode=false&scope=class', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         setProjects(data.projects || []);
@@ -77,9 +72,7 @@ export default function AdminProjectsTab() {
     let ignore = false;
     async function load() {
       try {
-        const res = await fetch('/api/projects?includeCode=false', {
-          headers: getAdminHeaders(),
-        });
+        const res = await fetch('/api/projects?includeCode=false&scope=class', { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
           if (!ignore) {

@@ -31,7 +31,23 @@ REM %~dp0 ends with a trailing backslash; inside "%PROJECT_DIR%" it would escape
 REM the closing quote and docker would see a path ending in a literal quote char.
 if "%PROJECT_DIR:~-1%"=="\" set "PROJECT_DIR=%PROJECT_DIR:~0,-1%"
 
-echo [1/5] Building Docker image...
+REM Member platform integration settings (edit ENV_FILE after first run to roll back)
+set "ENV_FILE=%DATA_DIR%\.env"
+set "PLATFORM_NETWORK=mynet"
+
+echo [0/6] Checking platform network...
+docker network inspect %PLATFORM_NETWORK% >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] Docker network %PLATFORM_NETWORK% not found.
+    echo Start the personal learning platform first, then run this script again.
+    echo To roll back, set AUTH_MODE=local in %ENV_FILE% and rerun.
+    pause
+    exit /b 1
+)
+echo Network %PLATFORM_NETWORK% ready.
+echo.
+
+echo [1/6] Building Docker image...
 docker build -t vibecode:latest "%PROJECT_DIR%"
 if errorlevel 1 (
     echo [ERROR] Docker build failed. Deployment aborted.
@@ -41,7 +57,7 @@ if errorlevel 1 (
 echo Build successful.
 echo.
 
-echo [2/5] Preparing LAN-safe bridge network (MTU 1400)...
+echo [2/6] Preparing LAN-safe bridge network (MTU 1400)...
 REM ------------------------------------------------------------------
 REM FIX for "page opens but CSS/JS never load on student PCs":
 REM On Docker Desktop (WSL2 backend) the default 1500-MTU forwarding path can
@@ -64,7 +80,7 @@ if errorlevel 1 (
 echo Network ready.
 echo.
 
-echo [3/5] Stopping and removing old container...
+echo [3/6] Stopping and removing old container...
 REM Rescue the live admin config (API key etc.) from the old container before removal,
 REM so settings survive redeploys from now on.
 if not exist "%DATA_DIR%\config.json" (
@@ -78,13 +94,24 @@ docker rm vibecode >nul 2>nul
 echo Done.
 echo.
 
-echo [4/5] Cleaning up dangling images...
+echo [4/6] Cleaning up dangling images...
 for /f "tokens=*" %%i in ('docker images vibecode -q --filter "dangling=true" 2^>nul') do docker rmi %%i >nul 2>nul
 echo Done.
 echo.
 
-echo [5/5] Starting new container...
+echo [5/6] Preparing persistent auth environment...
 if not exist "%DATA_DIR%" ( mkdir "%DATA_DIR%" )
+set "GENERATED_PASSWORD="
+for /f "delims=" %%P in ('node "%PROJECT_DIR%\scripts\create-env.mjs" "%ENV_FILE%"') do set "GENERATED_PASSWORD=%%P"
+if defined GENERATED_PASSWORD (
+    echo Generated random superadmin password: %GENERATED_PASSWORD%
+    echo Save it now. The plaintext is not stored anywhere else.
+) else (
+    echo Auth env file already exists: %ENV_FILE%
+)
+echo.
+
+echo [6/6] Starting new container...
 
 REM Seed the persistent config copy from the project on first run
 if not exist "%DATA_DIR%\config.json" (
@@ -98,9 +125,9 @@ REM Run container:
 REM   --network vibecode-net : MTU-1400 bridge, avoids "small packets pass / big packets drop" on LAN
 REM   -p 0.0.0.0:7847:3000   : explicitly publish on ALL interfaces, not only localhost
 if exist "%DATA_DIR%\config.json" (
-    docker run -d --name vibecode --network vibecode-net -p 0.0.0.0:7847:3000 -v "%DATA_DIR%\config.json:/app/config.json" --restart unless-stopped vibecode:latest
+    docker run -d --name vibecode --network vibecode-net --env-file "%ENV_FILE%" -p 0.0.0.0:7847:3000 -v "%DATA_DIR%\config.json:/app/config.json" -v "%DATA_DIR%:/app/data" --restart unless-stopped vibecode:latest
 ) else (
-    docker run -d --name vibecode --network vibecode-net -p 0.0.0.0:7847:3000 --restart unless-stopped vibecode:latest
+    docker run -d --name vibecode --network vibecode-net --env-file "%ENV_FILE%" -p 0.0.0.0:7847:3000 -v "%DATA_DIR%:/app/data" --restart unless-stopped vibecode:latest
 )
 
 if errorlevel 1 (
@@ -108,6 +135,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+docker network connect %PLATFORM_NETWORK% vibecode >nul 2>nul
 echo.
 
 echo [Verification] Waiting 5 seconds to check container status...
@@ -122,6 +150,8 @@ for /f "delims=" %%i in ('powershell -NoProfile -Command "(Get-NetIPAddress -Add
 echo ========================================
 echo Deployment Successful!
 echo ========================================
+echo Auth Mode : platform (edit %ENV_FILE% to AUTH_MODE=local for rollback)
+echo SSO Entry : http://192.168.123.3:7669/vibecode/
 echo Local URL : http://localhost:7847
 if defined LAN_IP (
     echo LAN URL   : http://%LAN_IP%:7847   ^(open this on student PCs^)

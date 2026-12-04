@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import JSZip from 'jszip';
-import { getAllProjects, isAdminAuthHeader } from '@/lib/projects';
+import { getAllProjects } from '@/lib/projects';
+import { getSession } from '@/lib/session';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const isAdmin = isAdminAuthHeader(req.headers.get('authorization'));
+    const session = await getSession(req);
+    const isAdmin = session?.role === 'superadmin';
     const includePrivate = req.nextUrl.searchParams.get('includePrivate') === 'true';
 
     // Only authenticated admin explicitly requesting includePrivate receives non-shared works

@@ -1,11 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getConfig, sanitizeApiKey } from '@/lib/config';
+import { requireSession, authErrorResponse } from '@/lib/session';
+import { aiRateLimitKey, checkRateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const session = await requireSession(req);
+    const limit = checkRateLimit(aiRateLimitKey(session.sub), 10, 60 * 1000);
+    if (!limit.ok) {
+      return NextResponse.json(
+        { detail: '请求过于频繁，请稍后再试' },
+        { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } }
+      );
+    }
     const body = await req.json().catch(() => ({}));
     const prompt = String(body?.prompt || '').trim();
     const size = String(body?.size || '1024x1024').trim();
@@ -72,6 +82,7 @@ export async function POST(req: NextRequest) {
       task_id: data?.task_id || undefined,
     });
   } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) return authErrorResponse(err);
     const msg =
       err?.name === 'AbortError'
         ? '图片生成请求超时，请稍后重试'

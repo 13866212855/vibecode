@@ -1,12 +1,14 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { requireSuperadmin, authErrorResponse } from '@/lib/session';
 import fs from 'fs';
 import path from 'path';
 import JSZip from 'jszip';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    await requireSuperadmin(req);
     const zip = new JSZip();
     const rootDir = process.cwd();
 
@@ -45,6 +47,7 @@ export async function GET() {
       },
     });
   } catch (error: any) {
+    if (error?.status === 401 || error?.status === 403) return authErrorResponse(error);
     return NextResponse.json({ detail: error.message || '打包失败' }, { status: 500 });
   }
 }
