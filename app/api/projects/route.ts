@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getAllProjects,
+  getProjectById,
   addProject,
   canViewProject,
   sanitizeProjectForClient,
   hashOwnerSecret,
+  type IncomingPromptStepInput,
 } from '@/lib/projects';
 import { getProjectContext, teacherCanViewProject } from '@/lib/project-auth';
 
@@ -64,12 +66,19 @@ export async function GET(req: NextRequest) {
 
     const result = list.map((p) => {
       const safe = sanitizeProjectForClient(p);
-      if (includeCode) return safe;
+      const promptCount = Array.isArray(safe.promptHistory) ? safe.promptHistory.length : 0;
+      if (includeCode) {
+        return {
+          ...safe,
+          promptCount,
+        };
+      }
       const { code, ...rest } = safe;
       return {
         ...rest,
         codeLength: code ? code.length : 0,
         hasCode: !!code,
+        promptCount,
       };
     });
 
@@ -86,7 +95,19 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { title, description, author, authorId, code, category, tags, isPublic, ownerSecret } = body;
+    const {
+      title,
+      description,
+      author,
+      authorId,
+      code,
+      category,
+      tags,
+      isPublic,
+      ownerSecret,
+      promptHistory,
+      sourceProjectId,
+    } = body;
     const ctx = await getProjectContext(req);
 
     if (!title || typeof title !== 'string' || title.trim().length === 0) {
@@ -107,19 +128,38 @@ export async function POST(req: NextRequest) {
     const cleanOwnerSecret =
       typeof ownerSecret === 'string' && ownerSecret.trim().length >= 8 ? ownerSecret.trim() : '';
 
-    const newProject = addProject({
-      title: title.trim().slice(0, 50),
-      description: (description || '').trim().slice(0, 300),
-      author: cleanAuthor.slice(0, 30),
-      authorId: cleanAuthorId,
-      code: code.trim(),
-      category: cleanCategory,
-      tags: Array.isArray(tags) ? tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5) : [],
-      isPublic: cleanIsPublic,
-      ownerSecretHash: cleanOwnerSecret ? hashOwnerSecret(cleanOwnerSecret) : undefined,
-      memberId: ctx.memberId || undefined,
-      classId: ctx.classIds[0] || null,
-    });
+    const rawPromptSteps: IncomingPromptStepInput[] | undefined = Array.isArray(promptHistory)
+      ? promptHistory
+      : undefined;
+
+    let copyOptions: { sourceProjectId?: string; canCopyFromSource?: boolean } | undefined;
+    if (typeof sourceProjectId === 'string' && sourceProjectId.trim()) {
+      const sourceProj = getProjectById(sourceProjectId.trim());
+      if (sourceProj && canViewProject(sourceProj, ctx)) {
+        copyOptions = {
+          sourceProjectId: sourceProj.id,
+          canCopyFromSource: true,
+        };
+      }
+    }
+
+    const newProject = addProject(
+      {
+        title: title.trim().slice(0, 50),
+        description: (description || '').trim().slice(0, 300),
+        author: cleanAuthor.slice(0, 30),
+        authorId: cleanAuthorId,
+        code: code.trim(),
+        category: cleanCategory,
+        tags: Array.isArray(tags) ? tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5) : [],
+        isPublic: cleanIsPublic,
+        ownerSecretHash: cleanOwnerSecret ? hashOwnerSecret(cleanOwnerSecret) : undefined,
+        memberId: ctx.memberId || undefined,
+        classId: ctx.classIds[0] || null,
+      },
+      rawPromptSteps,
+      copyOptions
+    );
 
     return NextResponse.json({
       success: true,

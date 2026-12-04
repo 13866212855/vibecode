@@ -3,6 +3,9 @@ import path from 'path';
 import crypto from 'crypto';
 import type { ProjectAuthContext } from '@/lib/project-auth';
 import { teacherCanViewProject } from '@/lib/project-auth';
+import type { ProjectPromptStep } from '@/lib/prompt-history';
+
+export type { ProjectPromptStep } from '@/lib/prompt-history';
 
 export interface StudentProject {
   id: string;
@@ -22,10 +25,15 @@ export interface StudentProject {
   ownerSecretHash?: string;
   memberId?: string;
   classId?: string | null;
+  promptHistory?: ProjectPromptStep[];
 }
 
 const dataDir = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const projectsFilePath = path.join(dataDir, 'projects.json');
+const screenshotsBaseDir = path.resolve(dataDir, 'project-screenshots');
+
+const MAX_PROMPT_STEPS = 30;
+const MAX_SCREENSHOT_BYTES = 750 * 1024;
 
 // Initial seed projects so the gallery is never empty and demonstrates high-quality works immediately
 const SEED_PROJECTS: StudentProject[] = [
@@ -43,6 +51,20 @@ const SEED_PROJECTS: StudentProject[] = [
     views: 114,
     featured: true,
     isPublic: true,
+    promptHistory: [
+      {
+        step: 1,
+        prompt: '请制作一个彩色气球从底部缓缓飘起的点击小游戏，包含顶部得分与漏网计数面板。',
+        assistantNote: '已构建全屏 Canvas 气球上升动画与顶部 HUD 计分面板，支持点击戳破气球。',
+        createdAt: Date.now() - 3600 * 1000 * 5 - 120000,
+      },
+      {
+        step: 2,
+        prompt: '给气球被戳破时加上清脆的音效和彩色粒子爆炸效果，并增加重新开始按钮。',
+        assistantNote: '已接入 Web Audio API 气泡音效、粒子爆裂动画及一键重置逻辑。',
+        createdAt: Date.now() - 3600 * 1000 * 5,
+      },
+    ],
     code: `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -246,6 +268,14 @@ const SEED_PROJECTS: StudentProject[] = [
     views: 189,
     featured: true,
     isPublic: true,
+    promptHistory: [
+      {
+        step: 1,
+        prompt: '帮我做一个暗黑背景的霓虹流光画板，鼠标拖动可以画出随时间变换的彩虹发光线条。',
+        assistantNote: '已实现 HSL 色相自动流转与阴影霓虹笔刷效果，同时支持触屏绘制与一键清屏。',
+        createdAt: Date.now() - 3600 * 1000 * 3,
+      },
+    ],
     code: `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -449,19 +479,31 @@ export function sanitizeProjectForClient(project: StudentProject): Omit<StudentP
 }
 
 export function addProject(
-  project: Omit<StudentProject, 'id' | 'createdAt' | 'updatedAt' | 'likes' | 'views'>
+  project: Omit<StudentProject, 'id' | 'createdAt' | 'updatedAt' | 'likes' | 'views' | 'promptHistory'>,
+  rawPromptHistory?: IncomingPromptStepInput[],
+  screenshotCopyOptions?: {
+    sourceProjectId?: string;
+    canCopyFromSource?: boolean;
+  }
 ): StudentProject {
   const projects = getAllProjects();
   const isPublic = project.isPublic !== false;
+  const projectId = 'proj_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+  const promptHistory =
+    Array.isArray(rawPromptHistory) && rawPromptHistory.length > 0
+      ? saveProjectPromptSteps(projectId, rawPromptHistory, screenshotCopyOptions)
+      : undefined;
+
   const newProj: StudentProject = {
     ...project,
-    id: 'proj_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+    id: projectId,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     likes: 0,
     views: 1,
     featured: false,
     isPublic,
+    ...(promptHistory && promptHistory.length > 0 ? { promptHistory } : {}),
   };
   projects.unshift(newProj);
   saveProjects(projects);
@@ -521,12 +563,202 @@ export function setProjectVisibility(id: string, isPublic: boolean): StudentProj
   return null;
 }
 
+export function isSafeProjectId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{3,80}$/.test(id);
+}
+
+export function isSafeScreenshotFile(fileName: string): boolean {
+  return /^step-\d{1,3}\.(png|jpg|webp)$/.test(fileName);
+}
+
+function getScreenshotMimeType(fileName: string): string {
+  if (fileName.endsWith('.webp')) return 'image/webp';
+  if (fileName.endsWith('.jpg')) return 'image/jpeg';
+  return 'image/png';
+}
+
+function validateImageMagicBytes(buf: Buffer, declaredType: 'png' | 'jpeg' | 'webp'): boolean {
+  if (buf.length < 12) return false;
+  if (declaredType === 'png') {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  }
+  if (declaredType === 'jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (declaredType === 'webp') {
+    return (
+      buf.toString('ascii', 0, 4) === 'RIFF' &&
+      buf.toString('ascii', 8, 12) === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function parseScreenshotDataUrl(
+  dataUrl: string
+): { buffer: Buffer; ext: 'png' | 'jpg' | 'webp' } | null {
+  if (typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) return null;
+  const declared = match[1] as 'png' | 'jpeg' | 'webp';
+  const cleanB64 = match[2].replace(/\s+/g, '');
+  const buffer = Buffer.from(cleanB64, 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_SCREENSHOT_BYTES) return null;
+  if (!validateImageMagicBytes(buffer, declared)) return null;
+  const ext = declared === 'jpeg' ? 'jpg' : declared;
+  return { buffer, ext };
+}
+
+export interface IncomingPromptStepInput {
+  step?: unknown;
+  prompt?: unknown;
+  assistantNote?: unknown;
+  screenshotDataUrl?: unknown;
+  existingScreenshotFile?: unknown;
+  createdAt?: unknown;
+  codeLength?: unknown;
+}
+
+export function saveProjectPromptSteps(
+  projectId: string,
+  rawSteps: IncomingPromptStepInput[],
+  options?: {
+    sourceProjectId?: string;
+    canCopyFromSource?: boolean;
+  }
+): ProjectPromptStep[] {
+  if (!isSafeProjectId(projectId) || !Array.isArray(rawSteps) || rawSteps.length === 0) {
+    return [];
+  }
+
+  const projectShotDir = path.resolve(screenshotsBaseDir, projectId);
+  if (!projectShotDir.startsWith(screenshotsBaseDir + path.sep)) {
+    return [];
+  }
+
+  const savedSteps: ProjectPromptStep[] = [];
+  const capped = rawSteps.slice(0, MAX_PROMPT_STEPS);
+
+  capped.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const promptText = typeof raw.prompt === 'string' ? raw.prompt.trim().slice(0, 2000) : '';
+    if (!promptText) return;
+
+    const stepNum = idx + 1;
+    const assistantNote =
+      typeof raw.assistantNote === 'string' && raw.assistantNote.trim()
+        ? raw.assistantNote.trim().slice(0, 1000)
+        : undefined;
+    const createdAt =
+      typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+        ? raw.createdAt
+        : Date.now();
+    const codeLength =
+      typeof raw.codeLength === 'number' && Number.isFinite(raw.codeLength) && raw.codeLength >= 0
+        ? Math.round(raw.codeLength)
+        : undefined;
+
+    let screenshotFile: string | undefined;
+
+    if (typeof raw.screenshotDataUrl === 'string' && raw.screenshotDataUrl) {
+      const parsed = parseScreenshotDataUrl(raw.screenshotDataUrl);
+      if (parsed) {
+        try {
+          if (!fs.existsSync(projectShotDir)) {
+            fs.mkdirSync(projectShotDir, { recursive: true });
+          }
+          const fileName = `step-${stepNum}.${parsed.ext}`;
+          const targetPath = path.resolve(projectShotDir, fileName);
+          if (targetPath.startsWith(projectShotDir + path.sep)) {
+            fs.writeFileSync(targetPath, parsed.buffer);
+            screenshotFile = fileName;
+          }
+        } catch (err) {
+          console.error('Failed to save screenshot file:', err);
+        }
+      }
+    } else if (
+      options?.canCopyFromSource &&
+      options?.sourceProjectId &&
+      isSafeProjectId(options.sourceProjectId) &&
+      typeof raw.existingScreenshotFile === 'string' &&
+      isSafeScreenshotFile(raw.existingScreenshotFile)
+    ) {
+      const sourceFile = readProjectScreenshotFile(options.sourceProjectId, raw.existingScreenshotFile);
+      if (sourceFile) {
+        try {
+          if (!fs.existsSync(projectShotDir)) {
+            fs.mkdirSync(projectShotDir, { recursive: true });
+          }
+          const ext = raw.existingScreenshotFile.split('.').pop() || 'webp';
+          const fileName = `step-${stepNum}.${ext}`;
+          const targetPath = path.resolve(projectShotDir, fileName);
+          if (targetPath.startsWith(projectShotDir + path.sep)) {
+            fs.writeFileSync(targetPath, sourceFile.buffer);
+            screenshotFile = fileName;
+          }
+        } catch (err) {
+          console.error('Failed to copy existing screenshot file:', err);
+        }
+      }
+    }
+
+    savedSteps.push({
+      step: stepNum,
+      prompt: promptText,
+      ...(assistantNote ? { assistantNote } : {}),
+      ...(screenshotFile ? { screenshotFile } : {}),
+      createdAt,
+      ...(codeLength !== undefined ? { codeLength } : {}),
+    });
+  });
+
+  return savedSteps;
+}
+
+export function readProjectScreenshotFile(
+  projectId: string,
+  fileName: string
+): { buffer: Buffer; contentType: string } | null {
+  if (!isSafeProjectId(projectId) || !isSafeScreenshotFile(fileName)) {
+    return null;
+  }
+  const projectShotDir = path.resolve(screenshotsBaseDir, projectId);
+  if (!projectShotDir.startsWith(screenshotsBaseDir + path.sep)) {
+    return null;
+  }
+  const targetPath = path.resolve(projectShotDir, fileName);
+  if (!targetPath.startsWith(projectShotDir + path.sep)) {
+    return null;
+  }
+  try {
+    if (!fs.existsSync(targetPath)) return null;
+    const buffer = fs.readFileSync(targetPath);
+    return {
+      buffer,
+      contentType: getScreenshotMimeType(fileName),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function deleteProject(id: string): boolean {
   const projects = getAllProjects();
   const idx = projects.findIndex(p => p.id === id);
   if (idx !== -1) {
     projects.splice(idx, 1);
     saveProjects(projects);
+    if (isSafeProjectId(id)) {
+      const projectShotDir = path.resolve(screenshotsBaseDir, id);
+      if (projectShotDir.startsWith(screenshotsBaseDir + path.sep)) {
+        try {
+          fs.rmSync(projectShotDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
     return true;
   }
   return false;

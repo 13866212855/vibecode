@@ -50,6 +50,8 @@ import {
   decomposeHtmlToProject,
   downloadProjectAsZip,
 } from '@/lib/project-bundler';
+import type { PromptStepCapture } from '@/lib/prompt-history';
+import { captureIframeScreenshot, captureHtmlOffscreen } from '@/lib/sandbox-screenshot';
 
 interface ChatMessage {
   id: string;
@@ -168,6 +170,31 @@ export default function StudentWorkbench() {
 
   const [sandboxReloadTick, setSandboxReloadTick] = useState(0);
 
+  // Prompt history + per-step visual screenshot capture state
+  const [promptSteps, setPromptSteps] = useState<PromptStepCapture[]>([]);
+  const [sourceProjectId, setSourceProjectId] = useState<string | null>(null);
+  const [isCapturingScreenshots, setIsCapturingScreenshots] = useState(false);
+  const promptStepsRef = useRef<PromptStepCapture[]>([]);
+  const pendingCaptureRef = useRef<{ stepId: string; code: string } | null>(null);
+  const captureTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    promptStepsRef.current = promptSteps;
+  }, [promptSteps]);
+
+  useEffect(() => {
+    return () => {
+      if (captureTimerRef.current) {
+        window.clearTimeout(captureTimerRef.current);
+      }
+      promptStepsRef.current.forEach((s) => {
+        if (s.previewUrl && s.previewUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(s.previewUrl);
+        }
+      });
+    };
+  }, []);
+
   // Inject smart runtime capabilities, sound engine, and diagnostic probe into sandbox HTML
   const injectSandboxProbe = useCallback((rawHtml: string): string => {
     if (!rawHtml) return '';
@@ -203,6 +230,17 @@ ${baseStyle}
 ${externalLibs}
 <script>
 (function() {
+  // 0. Ensure WebGL contexts preserve drawing buffers so step screenshots are crisp
+  try {
+    var _origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+      if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') {
+        attrs = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+      }
+      return _origGetContext.call(this, type, attrs);
+    };
+  } catch(e) {}
+
   // 1. Error Listener & Animation Loop Guard
   window.onerror = function(msg, src, lineno, colno, err) {
     try {
@@ -922,13 +960,130 @@ ${externalLibs}
     }
   };
 
+  const attachStepScreenshot = useCallback(
+    (stepId: string, captured: { dataUrl: string; previewUrl: string } | null) => {
+      if (!captured) {
+        return;
+      }
+      setPromptSteps((prev) =>
+        prev.map((item) => {
+          if (item.id !== stepId) return item;
+          if (item.previewUrl && item.previewUrl.startsWith('blob:') && item.previewUrl !== captured.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
+          return {
+            ...item,
+            screenshotDataUrl: captured.dataUrl,
+            previewUrl: captured.previewUrl,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const captureLiveSandboxForStep = useCallback(
+    async (stepId: string, fallbackHtml?: string) => {
+      let shot = await captureIframeScreenshot(iframeRef.current);
+      if (!shot && fallbackHtml) {
+        shot = await captureHtmlOffscreen(fallbackHtml);
+      }
+      if (shot) {
+        attachStepScreenshot(stepId, shot);
+      }
+      return shot;
+    },
+    [attachStepScreenshot]
+  );
+
+  const scheduleStepCapture = useCallback(
+    (stepId: string, code: string, delayMs = 900) => {
+      if (captureTimerRef.current) {
+        window.clearTimeout(captureTimerRef.current);
+      }
+      pendingCaptureRef.current = { stepId, code };
+      captureTimerRef.current = window.setTimeout(() => {
+        if (pendingCaptureRef.current?.stepId === stepId) {
+          pendingCaptureRef.current = null;
+        }
+        captureLiveSandboxForStep(stepId, code).catch(() => {});
+      }, delayMs);
+    },
+    [captureLiveSandboxForStep]
+  );
+
+  const handleSandboxIframeLoad = useCallback(() => {
+    const pending = pendingCaptureRef.current;
+    if (!pending) return;
+    scheduleStepCapture(pending.stepId, pending.code, 900);
+  }, [scheduleStepCapture]);
+
+  const ensureAllStepScreenshots = useCallback(async () => {
+    const snapshot = promptStepsRef.current;
+    if (snapshot.length === 0) return;
+
+    const missing = snapshot.filter(
+      (s) => !s.screenshotDataUrl && !s.existingScreenshotFile && s.stepHtml
+    );
+    if (missing.length === 0) return;
+
+    setIsCapturingScreenshots(true);
+    try {
+      for (let i = 0; i < missing.length; i++) {
+        const item = missing[i];
+        const isCurrentLive =
+          item.stepHtml &&
+          item.stepHtml === currentHtmlRef.current &&
+          iframeRef.current;
+        const shot = isCurrentLive
+          ? await captureLiveSandboxForStep(item.id, item.stepHtml)
+          : item.stepHtml
+          ? await captureHtmlOffscreen(item.stepHtml)
+          : null;
+        if (shot) {
+          attachStepScreenshot(item.id, shot);
+        }
+      }
+    } finally {
+      setIsCapturingScreenshots(false);
+    }
+  }, [attachStepScreenshot, captureLiveSandboxForStep]);
+
+  const handleRecaptureLatestScreenshot = useCallback(async () => {
+    const steps = promptStepsRef.current;
+    if (steps.length === 0) return;
+    const latest = steps[steps.length - 1];
+    setIsCapturingScreenshots(true);
+    try {
+      await captureLiveSandboxForStep(latest.id, latest.stepHtml || currentHtmlRef.current);
+    } finally {
+      setIsCapturingScreenshots(false);
+    }
+  }, [captureLiveSandboxForStep]);
+
+  const handleOpenUploadModal = () => {
+    setShowUploadModal(true);
+    ensureAllStepScreenshots().catch(() => {});
+  };
+
   const handleProjectUploaded = (project: any) => {
     setTotalProjectsCount((prev) => prev + 1);
+    const savedStepsCount = Array.isArray(project?.promptHistory) ? project.promptHistory.length : 0;
+    const savedShotCount = Array.isArray(project?.promptHistory)
+      ? project.promptHistory.filter((s: any) => Boolean(s?.screenshotFile)).length
+      : 0;
+    const isPublicProj = project?.isPublic !== false;
+    const processText =
+      savedStepsCount > 0
+        ? `\n📝 已同步归档 ${savedStepsCount} 步创作提示词与 ${savedShotCount} 张界面截图，后期可在作品详情中复盘学习！`
+        : '';
     const noticeMsg: ChatMessage = {
       id: 'upload_notice_' + Date.now(),
       role: 'assistant',
       isSystemNotice: true,
-      content: `🎉 你的作品《${project.title}》（作者：${project.author}）已成功上传到社团服务器并公开发布！\n\n所有同学与老师均可在【作品广场】或【后台面板】中浏览、试玩并为你点赞！你可以点击顶部【作品广场】查看展示效果。`,
+      content: isPublicProj
+        ? `🎉 你的作品《${project.title}》（作者：${project.author}）已成功上传到社团服务器并公开共享！${processText}\n\n所有同学与老师均可在【作品广场】或【后台面板】中浏览试玩与回顾提示词过程！`
+        : `🔒 你的作品《${project.title}》（作者：${project.author}）已设为私有保存至服务器！${processText}\n\n仅自己（在“我的作品”中）和老师可见，可随时回顾提示词过程或切换为公开共享。`,
     };
     setMessages((prev) => [...prev, noticeMsg]);
   };
@@ -937,6 +1092,26 @@ ${externalLibs}
     if (project.code) {
       applySandboxHtml(project.code);
       setActiveTab('preview');
+      if (Array.isArray(project.promptHistory) && project.promptHistory.length > 0) {
+        setSourceProjectId(project.id);
+        setPromptSteps(
+          project.promptHistory.map((item, idx) => ({
+            id: `loaded_${project.id}_${idx}_${Date.now()}`,
+            step: item.step || idx + 1,
+            prompt: item.prompt,
+            assistantNote: item.assistantNote || '',
+            existingScreenshotFile: item.screenshotFile,
+            existingScreenshotUrl: item.screenshotFile
+              ? `/api/projects/${encodeURIComponent(project.id)}/screenshots/${encodeURIComponent(item.screenshotFile)}`
+              : undefined,
+            codeLength: item.codeLength,
+            createdAt: item.createdAt || Date.now(),
+          }))
+        );
+      } else {
+        setSourceProjectId(null);
+        setPromptSteps([]);
+      }
       const loadMsg: ChatMessage = {
         id: 'load_notice_' + Date.now(),
         role: 'assistant',
@@ -950,15 +1125,30 @@ ${externalLibs}
   const handleRemixProjectFromGallery = (project: ProjectItem) => {
     if (project.code) {
       applySandboxHtml(project.code);
+      setSourceProjectId(null);
+      setPromptSteps([]);
       setInput(`请在同学《${project.title}》（作者：${project.author}）的代码基础上帮我改进：`);
       setActiveTab('chat');
     }
   };
 
   // Handle Send Message
-  const handleSendMessage = async (customPrompt?: string) => {
+  const handleSendMessage = async (customPrompt?: string, displayPrompt?: string) => {
     const textToSend = (customPrompt || input).trim();
     if (!textToSend || isGenerating) return;
+
+    const cleanRecordedPrompt = (displayPrompt || textToSend).trim();
+
+    // Ensure the currently displayed step's screenshot is captured before replacing the sandbox
+    const prevSteps = promptStepsRef.current;
+    if (prevSteps.length > 0 && currentHtmlRef.current) {
+      const latestPrev = prevSteps[prevSteps.length - 1];
+      if (!latestPrev.screenshotDataUrl && !latestPrev.existingScreenshotFile) {
+        await captureLiveSandboxForStep(latestPrev.id, latestPrev.stepHtml || currentHtmlRef.current).catch(
+          () => {}
+        );
+      }
+    }
 
     setInput('');
     const userMsgId = createMessageId('user');
@@ -1104,7 +1294,33 @@ ${externalLibs}
       const cleanAcc = stripThinking(accumulated);
       const finalCode = extractHtml(cleanAcc) || extractHtml(stripThinking(accumulatedReasoning));
       if (finalCode) {
-        applySandboxHtml(finalCode);
+        const noteText = getCleanNote(accumulated, true)
+          .replace(/^【代码已实时在右侧沙箱运行】\s*/u, '')
+          .trim();
+
+        const alreadyLoadedSameHtml = currentHtmlRef.current === finalCode;
+        setPromptSteps((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            step: prev.length + 1,
+            prompt: cleanRecordedPrompt,
+            assistantNote: noteText,
+            stepHtml: finalCode,
+            codeLength: finalCode.length,
+            createdAt: Date.now(),
+          },
+        ]);
+
+        if (alreadyLoadedSameHtml) {
+          // Iframe already loaded this exact HTML during streaming, so onLoad won't re-fire
+          scheduleStepCapture(assistantMsgId, finalCode, 650);
+        } else {
+          // Wait for iframe onLoad (resets to 900ms), with 2200ms safety fallback
+          scheduleStepCapture(assistantMsgId, finalCode, 2200);
+          applySandboxHtml(finalCode);
+        }
+
         if (window.innerWidth < 768) {
           setActiveTab('preview');
         }
@@ -1163,6 +1379,18 @@ ${externalLibs}
 
   const handleNewProject = () => {
     handleStop();
+    if (captureTimerRef.current) {
+      window.clearTimeout(captureTimerRef.current);
+      captureTimerRef.current = null;
+    }
+    pendingCaptureRef.current = null;
+    promptStepsRef.current.forEach((s) => {
+      if (s.previewUrl && s.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(s.previewUrl);
+      }
+    });
+    setPromptSteps([]);
+    setSourceProjectId(null);
     setMessages([]);
     setCurrentHtml('');
     setEditedFilesSnapshot(null);
@@ -1272,7 +1500,7 @@ ${externalLibs}
 2. 重新输出完整的工程代码，必须完整保留并保证运行：实体移动、主循环帧刷新清屏、碰撞判定与视觉渲染！
 3. 页面加载后必须 100% 自动启动运行、零报错、画面完整！`;
     setSandboxError(null);
-    handleSendMessage(prompt);
+    handleSendMessage(prompt, '⚡ 一键修复运行报错');
   };
 
   const handleSafeFallbackRewrite = () => {
@@ -1299,12 +1527,12 @@ ${externalLibs}
 
     setSandboxError(null);
     setShowTroubleshoot(false);
-    handleSendMessage(safePrompt);
+    handleSendMessage(safePrompt, `🛡️ 保底重写稳定版：${shortTopic}`);
   };
 
-  const handleQuickPrompt = (promptText: string) => {
+  const handleQuickPrompt = (promptText: string, labelText?: string) => {
     setShowTroubleshoot(false);
-    handleSendMessage(promptText);
+    handleSendMessage(promptText, labelText);
   };
 
   const handleRefreshIframe = () => {
@@ -1445,7 +1673,7 @@ ${externalLibs}
           {/* 上传当前作品 */}
           {currentHtml && (
             <button
-              onClick={() => setShowUploadModal(true)}
+              onClick={handleOpenUploadModal}
               className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl transition shadow flex items-center"
               title="将当前生成的作品发布上传到社团服务器与广场"
             >
@@ -1828,7 +2056,10 @@ ${externalLibs}
                                 .reverse()
                                 .find((m) => m.role === 'user');
                               const basePrompt = lastUser?.content || '制作一个高品质戳气球小游戏';
-                              handleSendMessage(`${basePrompt}（请保证代码精简紧凑、直接输出完整 <!DOCTYPE html> ... </html>，确保一次性完整运行）`);
+                              handleSendMessage(
+                                `${basePrompt}（请保证代码精简紧凑、直接输出完整 <!DOCTYPE html> ... </html>，确保一次性完整运行）`,
+                                basePrompt
+                              );
                             }}
                             className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition shadow-xs"
                           >
@@ -1930,7 +2161,7 @@ ${externalLibs}
                   <button
                     key={idx}
                     type="button"
-                    onClick={() => handleQuickPrompt(pill.prompt)}
+                    onClick={() => handleQuickPrompt(pill.prompt, pill.label)}
                     className={`shrink-0 text-[11px] px-2.5 py-1 rounded-full border transition whitespace-nowrap ${
                       isDark
                         ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-emerald-300 border-slate-800 hover:border-emerald-500/40'
@@ -2246,6 +2477,7 @@ ${externalLibs}
                 ref={iframeRef}
                 id="live-app-sandbox"
                 srcDoc={probedCurrentHtml}
+                onLoad={handleSandboxIframeLoad}
                 sandbox="allow-scripts allow-modals allow-same-origin"
                 className="w-full h-full border-0 bg-[#090d16]"
                 title="Vibe App Sandbox"
@@ -2649,6 +2881,10 @@ ${externalLibs}
         onClose={() => setShowUploadModal(false)}
         currentCode={currentHtml}
         theme={theme}
+        promptSteps={promptSteps}
+        sourceProjectId={sourceProjectId}
+        isCapturingScreenshots={isCapturingScreenshots}
+        onRecaptureLatestScreenshot={handleRecaptureLatestScreenshot}
         onSuccess={handleProjectUploaded}
       />
 
@@ -2660,6 +2896,10 @@ ${externalLibs}
         initialTab={galleryInitialTab}
         onLoadProject={handleLoadProjectFromGallery}
         onRemixProject={handleRemixProjectFromGallery}
+        onUsePrompt={(promptText) => {
+          setInput(promptText);
+          setActiveTab('chat');
+        }}
       />
     </div>
   );

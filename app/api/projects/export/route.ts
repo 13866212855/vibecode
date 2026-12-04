@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import JSZip from 'jszip';
-import { getAllProjects } from '@/lib/projects';
+import { getAllProjects, readProjectScreenshotFile } from '@/lib/projects';
 import { getSession } from '@/lib/session';
 
 export const dynamic = 'force-dynamic';
@@ -22,17 +22,42 @@ export async function GET(req: NextRequest) {
     let readme = '# 社团学生氛围编程（Vibe Coding）作品集\n\n';
     readme += `导出时间: ${new Date().toLocaleString('zh-CN')}\n`;
     readme += `作品总计: ${projects.length} 个\n\n`;
-    readme += '| 序号 | 作品名称 | 作者 | 类别 | 共享状态 | 上传时间 | 点赞 |\n';
-    readme += '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n';
+    readme += '| 序号 | 作品名称 | 作者 | 类别 | 共享状态 | 提示词步数 | 上传时间 | 点赞 |\n';
+    readme += '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n';
 
     projects.forEach((proj, idx) => {
       const safeAuthor = (proj.author || '匿名').replace(/[\\/:*?"<>|]/g, '_');
       const safeTitle = (proj.title || '未命名作品').replace(/[\\/:*?"<>|]/g, '_');
-      const filename = `${String(idx + 1).padStart(2, '0')}_${safeAuthor}_${safeTitle}.html`;
+      const prefix = `${String(idx + 1).padStart(2, '0')}_${safeAuthor}_${safeTitle}`;
+      const filename = `${prefix}.html`;
       const visLabel = proj.isPublic === false ? '仅自己可见(私有)' : '公开共享';
+      const stepsCount = Array.isArray(proj.promptHistory) ? proj.promptHistory.length : 0;
 
       zip.file(`作品集/${filename}`, proj.code);
-      readme += `| ${idx + 1} | ${proj.title} | ${proj.author} | ${proj.category} | ${visLabel} | ${new Date(proj.createdAt).toLocaleDateString()} | ${proj.likes} |\n`;
+
+      if (stepsCount > 0 && proj.promptHistory) {
+        let promptMd = `# 《${proj.title}》AI 创作提示词复盘记录\n\n`;
+        promptMd += `- 作者：${proj.author}\n`;
+        promptMd += `- 迭代轮次：${stepsCount} 步\n\n`;
+        proj.promptHistory.forEach((s) => {
+          promptMd += `## 第 ${s.step} 步提示词\n\n`;
+          promptMd += `> ${s.prompt}\n\n`;
+          if (s.assistantNote) {
+            promptMd += `**AI 响应摘要：** ${s.assistantNote}\n\n`;
+          }
+          if (s.screenshotFile) {
+            const shot = readProjectScreenshotFile(proj.id, s.screenshotFile);
+            if (shot) {
+              const shotPath = `提示词过程/${prefix}/${s.screenshotFile}`;
+              zip.file(`作品集/${shotPath}`, shot.buffer);
+              promptMd += `![第 ${s.step} 步界面截图](./${prefix}/${s.screenshotFile})\n\n`;
+            }
+          }
+        });
+        zip.file(`作品集/提示词过程/${prefix}_提示词记录.md`, promptMd);
+      }
+
+      readme += `| ${idx + 1} | ${proj.title} | ${proj.author} | ${proj.category} | ${visLabel} | ${stepsCount} 步 | ${new Date(proj.createdAt).toLocaleDateString()} | ${proj.likes} |\n`;
     });
 
     zip.file('作品集清单说明.md', readme);

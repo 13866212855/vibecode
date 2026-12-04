@@ -13,9 +13,14 @@ import {
   Music,
   Globe,
   Lock,
+  Camera,
+  History,
+  Loader2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { getAuthorCredentials } from '@/lib/author-client';
 import { useSession } from '@/components/session-provider';
+import type { PromptStepCapture } from '@/lib/prompt-history';
 
 interface UploadProjectModalProps {
   isOpen: boolean;
@@ -24,6 +29,10 @@ interface UploadProjectModalProps {
   currentCode?: string;
   defaultTitle?: string;
   theme: 'dark' | 'light';
+  promptSteps?: PromptStepCapture[];
+  sourceProjectId?: string | null;
+  isCapturingScreenshots?: boolean;
+  onRecaptureLatestScreenshot?: () => Promise<void> | void;
   onUploaded?: (project: any) => void;
   onSuccess?: (project: any) => void;
 }
@@ -35,6 +44,10 @@ export default function UploadProjectModal({
   currentCode,
   defaultTitle = '',
   theme,
+  promptSteps = [],
+  sourceProjectId = null,
+  isCapturingScreenshots = false,
+  onRecaptureLatestScreenshot,
   onUploaded,
   onSuccess,
 }: UploadProjectModalProps) {
@@ -56,6 +69,7 @@ export default function UploadProjectModal({
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<'game' | 'tool' | 'art' | 'music' | 'other'>('game');
   const [isPublic, setIsPublic] = useState(true);
+  const [savePromptHistory, setSavePromptHistory] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successProj, setSuccessProj] = useState<any>(null);
@@ -67,6 +81,7 @@ export default function UploadProjectModal({
       setSuccessProj(null);
       setErrorMsg('');
       setIsPublic(true);
+      setSavePromptHistory(true);
       const sessionName = (user?.name || user?.username || '').trim();
       if (sessionName) setAuthorName(sessionName);
       if (defaultTitle) {
@@ -98,6 +113,9 @@ export default function UploadProjectModal({
 
   const lineCount = finalCode ? finalCode.split('\n').length : 0;
   const kbSize = (new Blob([finalCode]).size / 1024).toFixed(1);
+  const capturedShotCount = promptSteps.filter(
+    (s) => Boolean(s.screenshotDataUrl || s.previewUrl || s.existingScreenshotUrl)
+  ).length;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,6 +136,19 @@ export default function UploadProjectModal({
         localStorage.setItem('vibe_author_name', authorName.trim());
       }
 
+      const serializedPromptHistory =
+        savePromptHistory && promptSteps.length > 0
+          ? promptSteps.map((s) => ({
+              step: s.step,
+              prompt: s.prompt,
+              assistantNote: s.assistantNote || '',
+              screenshotDataUrl: s.screenshotDataUrl || undefined,
+              existingScreenshotFile: s.existingScreenshotFile || undefined,
+              createdAt: s.createdAt,
+              codeLength: s.codeLength,
+            }))
+          : undefined;
+
       const res = await fetch('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -134,6 +165,8 @@ export default function UploadProjectModal({
             category === 'game' ? '小游戏' : category === 'art' ? '视觉艺术' : category === 'music' ? '互动乐器' : '实用工具',
             '单文件HTML',
           ],
+          ...(serializedPromptHistory ? { promptHistory: serializedPromptHistory } : {}),
+          ...(sourceProjectId ? { sourceProjectId } : {}),
         }),
       });
 
@@ -157,13 +190,13 @@ export default function UploadProjectModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
       <div
-        className={`w-full max-w-lg rounded-2xl border shadow-2xl overflow-hidden flex flex-col transition-all ${
+        className={`w-full max-w-xl max-h-[92vh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col transition-all ${
           isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
         {/* Header */}
         <div
-          className={`px-5 py-4 border-b flex items-center justify-between ${
+          className={`px-5 py-4 border-b flex items-center justify-between shrink-0 ${
             isDark ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'
           }`}
         >
@@ -203,7 +236,7 @@ export default function UploadProjectModal({
 
         {/* Content */}
         {successProj ? (
-          <div className="p-6 text-center space-y-4">
+          <div className="p-6 text-center space-y-4 overflow-y-auto">
             <div className="w-14 h-14 mx-auto rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500">
               <CheckCircle2 className="w-7 h-7" />
             </div>
@@ -229,6 +262,15 @@ export default function UploadProjectModal({
                   {successProj.isPublic !== false ? '🌐 公开共享（所有人可看可下载）' : '🔒 私有保存（仅自己可见）'}
                 </span>
               </div>
+              {Array.isArray(successProj.promptHistory) && successProj.promptHistory.length > 0 && (
+                <div>
+                  创作过程:{' '}
+                  <span className="text-sky-400 font-semibold">
+                    📝 已保存 {successProj.promptHistory.length} 步提示词 · 📸{' '}
+                    {successProj.promptHistory.filter((s: any) => Boolean(s?.screenshotFile)).length} 张界面截图
+                  </span>
+                </div>
+              )}
               <div>分类标签: <span>{successProj.category}</span> · {lineCount} 行代码</div>
             </div>
 
@@ -242,7 +284,7 @@ export default function UploadProjectModal({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
             {errorMsg && (
               <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-500 flex items-center space-x-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -391,6 +433,108 @@ export default function UploadProjectModal({
               </div>
             </div>
 
+            {/* Prompt History & Step Screenshots Saving (Default ON) */}
+            <div
+              className={`p-3.5 rounded-xl border space-y-2.5 transition ${
+                savePromptHistory
+                  ? isDark
+                    ? 'bg-sky-950/20 border-sky-500/30'
+                    : 'bg-sky-50/80 border-sky-200'
+                  : isDark
+                  ? 'bg-slate-950/60 border-slate-800'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <label className="flex items-start space-x-2.5 cursor-pointer flex-1">
+                  <input
+                    type="checkbox"
+                    checked={savePromptHistory}
+                    onChange={(e) => setSavePromptHistory(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-600 text-emerald-500 focus:ring-emerald-500 accent-emerald-500 cursor-pointer"
+                  />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold flex items-center flex-wrap gap-1.5">
+                      <History className="w-3.5 h-3.5 text-sky-400" />
+                      <span>保存完整提示词过程与每步界面截图</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-400 font-medium">
+                        默认开启
+                      </span>
+                    </div>
+                    <p className="text-[11px] opacity-75 leading-snug">
+                      {promptSteps.length > 0
+                        ? `已自动记录 ${promptSteps.length} 步提示词 · ${capturedShotCount} 张界面截图，后期可随时查看每一步提示词及对应界面效果，帮助复盘学习`
+                        : '当前暂无 AI 对话迭代步骤（通过左侧 AI 对话生成后将自动记录提示词与界面截图）'}
+                    </p>
+                  </div>
+                </label>
+
+                {savePromptHistory && promptSteps.length > 0 && onRecaptureLatestScreenshot && (
+                  <button
+                    type="button"
+                    disabled={isCapturingScreenshots}
+                    onClick={() => onRecaptureLatestScreenshot()}
+                    className={`shrink-0 px-2.5 py-1 rounded-lg border text-[11px] font-medium flex items-center space-x-1 transition ${
+                      isDark
+                        ? 'bg-slate-900 border-slate-700 hover:bg-slate-800 text-sky-300'
+                        : 'bg-white border-slate-300 hover:bg-slate-100 text-sky-700'
+                    } disabled:opacity-50`}
+                    title="如果刚才在沙箱里进行了操作，点击可按当前最新画面重新截取最后一步"
+                  >
+                    {isCapturingScreenshots ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Camera className="w-3 h-3" />
+                    )}
+                    <span>重截当前画面</span>
+                  </button>
+                )}
+              </div>
+
+              {savePromptHistory && promptSteps.length > 0 && (
+                <div className="flex items-stretch gap-2 overflow-x-auto pb-1 pt-0.5">
+                  {promptSteps.map((step) => {
+                    const thumbSrc = step.previewUrl || step.existingScreenshotUrl || '';
+                    return (
+                      <div
+                        key={step.id}
+                        className={`w-36 shrink-0 rounded-lg border overflow-hidden flex flex-col ${
+                          isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="h-20 bg-slate-950 relative flex items-center justify-center overflow-hidden border-b border-slate-800/70">
+                          {thumbSrc ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={thumbSrc}
+                              alt={`第 ${step.step} 步界面截图`}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : isCapturingScreenshots ? (
+                            <div className="flex flex-col items-center gap-1 text-[10px] text-slate-400">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                              <span>截图中...</span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-center gap-1 text-[10px] text-slate-500">
+                              <ImageIcon className="w-4 h-4 opacity-50" />
+                              <span>暂无截图</span>
+                            </div>
+                          )}
+                          <span className="absolute top-1 left-1 px-1.5 py-0.2 rounded bg-black/70 text-[10px] font-mono font-bold text-emerald-300">
+                            第{step.step}步
+                          </span>
+                        </div>
+                        <div className="p-1.5 text-[10px] leading-snug line-clamp-2 opacity-85" title={step.prompt}>
+                          {step.prompt}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* Code summary badge */}
             <div
               className={`p-2.5 rounded-xl border text-[11px] flex items-center justify-between ${
@@ -421,11 +565,17 @@ export default function UploadProjectModal({
               </button>
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isCapturingScreenshots}
                 className="px-5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl shadow transition flex items-center space-x-1.5"
               >
                 <CloudUpload className="w-3.5 h-3.5" />
-                <span>{isSubmitting ? '上传发布中...' : '确认发布作品'}</span>
+                <span>
+                  {isCapturingScreenshots
+                    ? '正在补截过程截图...'
+                    : isSubmitting
+                    ? '上传发布中...'
+                    : '确认发布作品'}
+                </span>
               </button>
             </div>
           </form>
@@ -434,3 +584,4 @@ export default function UploadProjectModal({
     </div>
   );
 }
+

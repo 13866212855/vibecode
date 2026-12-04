@@ -24,7 +24,10 @@ import {
   Wrench,
   Globe,
   Lock,
+  History,
 } from 'lucide-react';
+import type { ProjectPromptStep } from '@/lib/prompt-history';
+import PromptProcessViewer from '@/components/PromptProcessViewer';
 
 interface Project {
   id: string;
@@ -40,6 +43,8 @@ interface Project {
   isPublic?: boolean;
   codeLength?: number;
   code?: string;
+  promptHistory?: ProjectPromptStep[];
+  promptCount?: number;
 }
 
 export default function AdminProjectsTab() {
@@ -50,6 +55,7 @@ export default function AdminProjectsTab() {
   const [previewProject, setPreviewProject] = useState<Project | null>(null);
   const [previewCode, setPreviewCode] = useState<string>('');
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewTab, setPreviewTab] = useState<'play' | 'prompts'>('play');
   const [actionMessage, setActionMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const getAdminHeaders = (): Record<string, string> => ({});
@@ -161,8 +167,9 @@ export default function AdminProjectsTab() {
     }
   };
 
-  const handleOpenPreview = async (proj: Project) => {
+  const handleOpenPreview = async (proj: Project, initialTab: 'play' | 'prompts' = 'play') => {
     setPreviewProject(proj);
+    setPreviewTab(initialTab);
     setPreviewLoading(true);
 
     try {
@@ -459,8 +466,18 @@ export default function AdminProjectsTab() {
 
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end space-x-1.5">
+                          {(proj.promptCount || proj.promptHistory?.length || 0) > 0 && (
+                            <button
+                              onClick={() => handleOpenPreview(proj, 'prompts')}
+                              className="px-2 py-1 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/20 rounded-lg transition flex items-center space-x-1"
+                              title="查看学生生成此作品的全部提示词与每步界面截图"
+                            >
+                              <History className="w-3 h-3" />
+                              <span>{proj.promptCount || proj.promptHistory?.length}步提示词</span>
+                            </button>
+                          )}
                           <button
-                            onClick={() => handleOpenPreview(proj)}
+                            onClick={() => handleOpenPreview(proj, 'play')}
                             className="px-2.5 py-1 bg-emerald-600/10 hover:bg-emerald-600/20 text-emerald-300 border border-emerald-500/20 rounded-lg transition flex items-center space-x-1"
                             title="在线试玩与代码运行"
                           >
@@ -557,12 +574,49 @@ export default function AdminProjectsTab() {
               </div>
             </div>
 
-            <div className="flex-1 bg-black relative">
+            <div className="px-5 py-2 bg-slate-900 border-b border-slate-800 flex items-center space-x-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPreviewTab('play')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition ${
+                  previewTab === 'play'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>实时试玩</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewTab('prompts')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition ${
+                  previewTab === 'prompts'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>提示词过程与界面截图</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-white/15 font-mono">
+                  {previewProject.promptHistory?.length ?? previewProject.promptCount ?? 0} 步
+                </span>
+              </button>
+            </div>
+
+            <div className="flex-1 bg-black relative overflow-hidden">
               {previewLoading ? (
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 space-y-2">
                   <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-                  <span className="text-xs">加载代码沙箱中...</span>
+                  <span className="text-xs">加载作品详情中...</span>
                 </div>
+              ) : previewTab === 'prompts' ? (
+                <PromptProcessViewer
+                  projectId={previewProject.id}
+                  projectTitle={previewProject.title}
+                  promptHistory={previewProject.promptHistory || []}
+                  theme="dark"
+                />
               ) : (
                 <iframe
                   srcDoc={previewCode}
