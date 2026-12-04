@@ -253,8 +253,9 @@ export function enhanceStudentPrompt(originalPrompt: string, options: EnhanceOpt
 - 所有实体在碰撞时若非射击/消除类游戏，严禁销毁导致屏幕空无一物。
 - 所有函数与变量先声明再调用，严禁调用未定义函数，确保 JavaScript 零报错！
 
-步骤五【多文件工程解耦与 ZIP 导出标准】：
+步骤五【多文件工程解耦与精简完整输出标准】：
 - 项目将在前台自动分解为现代前端多文件工程（index.html、style.css、game.js、README.md）并打包为 ZIP 供学生下载，请保持 <style> 样式与 <script> 逻辑的清晰解耦！
+- 代码务必简洁凝练、避免冗长的装饰性分割线注释或冗余重复文本，直接输出唯一一个从 <!DOCTYPE html> 到 </html> 的完整代码块，并在结尾附上不超过 3 行的简明操作提示。
 
 请直接输出完整可运行的前端代码。`;
 }

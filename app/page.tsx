@@ -58,6 +58,8 @@ interface ChatMessage {
   reasoning?: string;
   isStreaming?: boolean;
   isError?: boolean;
+  isIncomplete?: boolean;
+  isSystemNotice?: boolean;
 }
 
 interface SandboxError {
@@ -89,6 +91,10 @@ export default function StudentWorkbench() {
   const [modelName, setModelName] = useState('agnes-2.5-flash');
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [copySuccess, setCopySuccess] = useState(false);
+  const [streamingCodeStats, setStreamingCodeStats] = useState<{ chars: number; lines: number }>({
+    chars: 0,
+    lines: 0,
+  });
   const { config, user, logout, refresh: refreshSession } = useSession();
   const claimDone = useRef(false);
 
@@ -750,18 +756,42 @@ ${externalLibs}
 
     // Fallback: Check if there's unclosed markdown block containing complete html tag
     const lowerClean = clean.toLowerCase();
+    const start =
+      lowerClean.indexOf('<!doctype html') !== -1
+        ? lowerClean.indexOf('<!doctype html')
+        : lowerClean.indexOf('<html');
+
     if (lowerClean.includes('</html>')) {
-      const start =
-        lowerClean.indexOf('<!doctype html') !== -1
-          ? lowerClean.indexOf('<!doctype html')
-          : lowerClean.indexOf('<html');
       const end = lowerClean.lastIndexOf('</html>');
       if (start !== -1 && end > start) {
         return clean.substring(start, end + 7).trim();
       }
     }
 
+    // Salvage if model completed </body> (and any closed </script>) right before hitting token limit at </html>
+    if (start !== -1 && lowerClean.includes('</body>')) {
+      const bodyEnd = lowerClean.lastIndexOf('</body>');
+      if (bodyEnd > start) {
+        return `${clean.substring(start, bodyEnd + 7).trim()}\n</html>`;
+      }
+    }
+
     return '';
+  };
+
+  const getStreamingCodeStats = (text: string): { isWritingCode: boolean; chars: number; lines: number } => {
+    if (!text) return { isWritingCode: false, chars: 0, lines: 0 };
+    const clean = stripThinking(text);
+    const fenceIdx = clean.search(/```[a-z0-9_-]*/i);
+    const htmlIdx = clean.search(/<!doctype html|<html\b/i);
+    const codeStart = fenceIdx !== -1 ? fenceIdx : htmlIdx;
+    if (codeStart === -1) return { isWritingCode: false, chars: 0, lines: 0 };
+    const slice = clean.slice(codeStart);
+    return {
+      isWritingCode: true,
+      chars: slice.length,
+      lines: slice.split('\n').length,
+    };
   };
 
   const getCleanNote = (text: string, hasExtractedCode: boolean) => {
@@ -897,6 +927,7 @@ ${externalLibs}
     const noticeMsg: ChatMessage = {
       id: 'upload_notice_' + Date.now(),
       role: 'assistant',
+      isSystemNotice: true,
       content: `🎉 你的作品《${project.title}》（作者：${project.author}）已成功上传到社团服务器并公开发布！\n\n所有同学与老师均可在【作品广场】或【后台面板】中浏览、试玩并为你点赞！你可以点击顶部【作品广场】查看展示效果。`,
     };
     setMessages((prev) => [...prev, noticeMsg]);
@@ -909,6 +940,7 @@ ${externalLibs}
       const loadMsg: ChatMessage = {
         id: 'load_notice_' + Date.now(),
         role: 'assistant',
+        isSystemNotice: true,
         content: `⚡ 已从社团作品广场载入作品《${project.title}》（作者：${project.author}）。\n代码已注入右侧沙箱即时运行！你可以在下方对话框中向 AI 输入新的需求进行迭代，例如：“增加背景音乐”、“加入得分榜”等。`,
       };
       setMessages((prev) => [...prev, loadMsg]);
@@ -938,12 +970,13 @@ ${externalLibs}
       { id: assistantMsgId, role: 'assistant', content: '', isStreaming: true },
     ];
     setMessages(newMessages);
+    setStreamingCodeStats({ chars: 0, lines: 0 });
     setIsGenerating(true);
     setTimeout(scrollToBottom, 50);
 
     const apiHistory = [
       ...messages
-        .filter((m) => !m.isError && !m.content.startsWith('⚠️ 出错') && m.content.trim().length > 0)
+        .filter((m) => !m.isError && !m.isIncomplete && !m.content.startsWith('⚠️ 出错') && m.content.trim().length > 0)
         .map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: textToSend },
     ];
@@ -972,6 +1005,77 @@ ${externalLibs}
       let accumulated = '';
       let accumulatedReasoning = '';
       let buffer = '';
+      let finishReason: string | null = null;
+      let lastFlushAt = 0;
+      let sandboxUpdatedDuringStream = false;
+
+      const processSseLine = (rawLine: string) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed || !trimmed.startsWith('data:')) return;
+        const dataStr = trimmed.replace(/^data:\s*/, '');
+        if (dataStr === '[DONE]') return;
+
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (parsed.error) {
+            throw new Error(
+              typeof parsed.error === 'string'
+                ? parsed.error
+                : parsed.error.message || JSON.stringify(parsed.error)
+            );
+          }
+          const choice = parsed.choices?.[0];
+          if (choice?.finish_reason) {
+            finishReason = choice.finish_reason;
+          }
+          const deltaChoice = choice?.delta;
+          const deltaContent = deltaChoice?.content || '';
+          const deltaReasoning = deltaChoice?.reasoning_content || '';
+
+          if (deltaReasoning) {
+            accumulatedReasoning += deltaReasoning;
+          }
+          if (deltaContent) {
+            accumulated += deltaContent;
+          }
+        } catch (innerErr: any) {
+          if (!(innerErr instanceof SyntaxError)) {
+            throw innerErr;
+          }
+        }
+      };
+
+      const flushStreamSnapshot = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastFlushAt < 90) return;
+        lastFlushAt = now;
+
+        const snapshotContent = accumulated;
+        const snapshotReasoning = accumulatedReasoning;
+        const stats = getStreamingCodeStats(snapshotContent);
+        setStreamingCodeStats({ chars: stats.chars, lines: stats.lines });
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  content: snapshotContent,
+                  reasoning: snapshotReasoning,
+                }
+              : msg
+          )
+        );
+
+        if (!sandboxUpdatedDuringStream) {
+          const cleanAcc = stripThinking(snapshotContent);
+          const completeCode = extractCompleteHtml(cleanAcc);
+          if (completeCode && completeCode.length > 50) {
+            sandboxUpdatedDuringStream = true;
+            applySandboxHtml(completeCode);
+          }
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -982,60 +1086,19 @@ ${externalLibs}
         buffer = lines.pop() || '';
 
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith('data:')) continue;
-          const dataStr = trimmed.replace(/^data:\s*/, '');
-          if (dataStr === '[DONE]') break;
+          processSseLine(line);
+        }
+        flushStreamSnapshot(false);
+      }
 
-          try {
-            const parsed = JSON.parse(dataStr);
-            if (parsed.error) {
-              throw new Error(
-                typeof parsed.error === 'string'
-                  ? parsed.error
-                  : parsed.error.message || JSON.stringify(parsed.error)
-              );
-            }
-            const deltaChoice = parsed.choices?.[0]?.delta;
-            const deltaContent = deltaChoice?.content || '';
-            const deltaReasoning = deltaChoice?.reasoning_content || '';
-
-            if (deltaReasoning) {
-              accumulatedReasoning += deltaReasoning;
-            }
-            if (deltaContent) {
-              accumulated += deltaContent;
-            }
-
-            const snapshotContent = accumulated;
-            const snapshotReasoning = accumulatedReasoning;
-            setMessages((prev) =>
-              prev.map((msg) =>
-                msg.id === assistantMsgId
-                  ? {
-                      ...msg,
-                      content: snapshotContent,
-                      reasoning: snapshotReasoning,
-                    }
-                  : msg
-              )
-            );
-
-            // Only update live sandbox when code is structurally complete, preventing mid-stream syntax errors
-            const cleanAcc = stripThinking(snapshotContent);
-            const completeCode = extractCompleteHtml(cleanAcc);
-            if (completeCode && completeCode.length > 50) {
-              applySandboxHtml(completeCode);
-            }
-          } catch (innerErr: any) {
-            if (innerErr instanceof SyntaxError) {
-              // ignore partial/non-json SSE lines
-            } else {
-              throw innerErr;
-            }
-          }
+      // Flush remaining decoded bytes & final line if stream ended without trailing newline
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split('\n')) {
+          processSseLine(line);
         }
       }
+      flushStreamSnapshot(true);
 
       // Final code update
       const cleanAcc = stripThinking(accumulated);
@@ -1044,6 +1107,22 @@ ${externalLibs}
         applySandboxHtml(finalCode);
         if (window.innerWidth < 768) {
           setActiveTab('preview');
+        }
+      } else {
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  isIncomplete: true,
+                  content: accumulated,
+                  reasoning: accumulatedReasoning,
+                }
+              : msg
+          )
+        );
+        if (finishReason === 'length') {
+          console.warn('Stream truncated by max_tokens before </html> was generated.');
         }
       }
     } catch (err: any) {
@@ -1063,6 +1142,7 @@ ${externalLibs}
       }
     } finally {
       setIsGenerating(false);
+      setStreamingCodeStats({ chars: 0, lines: 0 });
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === assistantMsgId ? { ...msg, isStreaming: false } : msg
@@ -1562,7 +1642,24 @@ ${externalLibs}
               </div>
             )}
 
-            {messages.map((msg) => (
+            {messages.map((msg, msgIndex) => {
+              const extractedCode =
+                msg.role === 'assistant' && !msg.isError && !msg.isSystemNotice
+                  ? extractHtml(msg.content) || (msg.reasoning ? extractHtml(msg.reasoning) : '')
+                  : '';
+              const codeStats =
+                msg.role === 'assistant' && msg.isStreaming
+                  ? getStreamingCodeStats(msg.content)
+                  : { isWritingCode: false, chars: 0, lines: 0 };
+              const showIncompleteCard =
+                msg.role === 'assistant' &&
+                !msg.isStreaming &&
+                !msg.isError &&
+                !msg.isSystemNotice &&
+                !extractedCode &&
+                (msg.isIncomplete || !msg.content);
+
+              return (
               <div
                 key={msg.id}
                 className={`flex flex-col space-y-1 ${
@@ -1606,7 +1703,7 @@ ${externalLibs}
                       >
                         <summary className="cursor-pointer font-mono font-medium flex items-center justify-between select-none list-none">
                           <span className="flex items-center space-x-1.5 text-indigo-500 font-semibold">
-                            <Sparkles className="w-3.5 h-3.5 animate-spin" />
+                            <Sparkles className={`w-3.5 h-3.5 ${msg.isStreaming && !msg.content ? 'animate-spin' : ''}`} />
                             <span>🧠 导师深度构思中 ({msg.reasoning.length} 字)...</span>
                           </span>
                           <span className="text-[10px] text-slate-400 hover:text-slate-200">
@@ -1660,7 +1757,7 @@ ${externalLibs}
                             type="button"
                             onClick={() => {
                               const lastUser = [...messages]
-                                .slice(0, messages.findIndex((m) => m.id === msg.id))
+                                .slice(0, msgIndex)
                                 .reverse()
                                 .find((m) => m.role === 'user');
                               if (lastUser?.content) {
@@ -1683,15 +1780,31 @@ ${externalLibs}
                           msg.isStreaming ? 'typing-cursor' : ''
                         }`}
                       >
-                        {getCleanNote(
-                          msg.content,
-                          Boolean(extractHtml(msg.content) || (msg.reasoning && extractHtml(msg.reasoning)))
-                        )}
+                        {getCleanNote(msg.content, Boolean(extractedCode))}
                       </div>
                     ) : null}
 
-                    {/* 生成结束但因思考模型截断/超时导致空白时的自愈卡片 */}
-                    {!msg.isStreaming && !msg.isError && !msg.content && !(extractHtml(msg.reasoning || '')) && (
+                    {/* 正在实时流式编写代码时的动态进度提示 */}
+                    {msg.isStreaming && codeStats.isWritingCode && !extractedCode && (
+                      <div
+                        className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 font-mono ${
+                          isDark
+                            ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        }`}
+                      >
+                        <span className="flex items-center space-x-2">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>正在编写应用代码，完成后自动注入右侧沙箱...</span>
+                        </span>
+                        <span className="text-[11px] opacity-80 shrink-0">
+                          {codeStats.lines} 行 · {codeStats.chars} 字
+                        </span>
+                      </div>
+                    )}
+
+                    {/* 生成结束但代码未完整闭合或流中断时的自愈/重试提示卡片 */}
+                    {showIncompleteCard && (
                       <div
                         className={`p-3 rounded-xl border text-xs space-y-2 ${
                           isDark
@@ -1700,18 +1813,26 @@ ${externalLibs}
                         }`}
                       >
                         <div className="font-semibold flex items-center space-x-1.5 text-amber-500">
-                          <AlertTriangle className="w-4 h-4" />
-                          <span>未收到模型生成的有效代码</span>
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>代码生成未完整结束，右侧沙箱暂未加载</span>
                         </div>
                         <p className="text-[11px] leading-relaxed opacity-90">
-                          当前云端 AI 运算服务响应排队超时或返回未完成，请点击下方重试或检查教师后台配置。
+                          复杂交互代码输出过长或连接中断时可能出现该情况。请点击下方「精简重试生成」，将优先输出精炼完整的单文件可运行游戏。
                         </p>
-                        <div className="flex items-center space-x-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
                           <button
-                            onClick={() => handleSendMessage(messages[messages.length - 2]?.content || '制作一个高品质戳气球小游戏')}
+                            type="button"
+                            onClick={() => {
+                              const lastUser = [...messages]
+                                .slice(0, msgIndex)
+                                .reverse()
+                                .find((m) => m.role === 'user');
+                              const basePrompt = lastUser?.content || '制作一个高品质戳气球小游戏';
+                              handleSendMessage(`${basePrompt}（请保证代码精简紧凑、直接输出完整 <!DOCTYPE html> ... </html>，确保一次性完整运行）`);
+                            }}
                             className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition shadow-xs"
                           >
-                            重试生成
+                            精简重试生成
                           </button>
                           <a
                             href="/admin"
@@ -1723,13 +1844,13 @@ ${externalLibs}
                                 : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
                             }`}
                           >
-                            教师后台切换极速模型
+                            前往后台检查模型
                           </a>
                         </div>
                       </div>
                     )}
 
-                    {!msg.isError && (extractHtml(msg.content) || (msg.reasoning && extractHtml(msg.reasoning))) && (
+                    {extractedCode && (
                       <div
                         className={`pt-2 border-t flex items-center justify-between ${
                           isDark ? 'border-slate-800' : 'border-slate-100'
@@ -1741,11 +1862,8 @@ ${externalLibs}
                         </div>
                         <button
                           onClick={() => {
-                            const codeToRun = extractHtml(msg.content) || extractHtml(msg.reasoning || '');
-                            if (codeToRun) {
-                              applySandboxHtml(codeToRun);
-                              setActiveTab('preview');
-                            }
+                            applySandboxHtml(extractedCode);
+                            setActiveTab('preview');
                           }}
                           className={`text-[11px] px-2.5 py-1 rounded border transition ${
                             isDark
@@ -1760,7 +1878,8 @@ ${externalLibs}
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
             <div ref={chatEndRef} />
           </div>
 
@@ -2104,14 +2223,20 @@ ${externalLibs}
                     isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-300 shadow-sm'
                   }`}
                 >
-                  🎮
+                  {isGenerating ? <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" /> : '🎮'}
                 </div>
                 <div>
                   <h4 className={`text-sm font-semibold ${isDark ? 'text-slate-300' : 'text-slate-800'}`}>
-                    等待生成 Web 工程应用
+                    {isGenerating
+                      ? streamingCodeStats.chars > 0
+                        ? `正在实时生成应用代码 (${streamingCodeStats.lines} 行 · ${streamingCodeStats.chars} 字)...`
+                        : '正在构思应用架构并编写代码...'
+                      : '等待生成 Web 工程应用'}
                   </h4>
                   <p className={`text-xs mt-1 max-w-sm ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
-                    在左侧对话框输入想法，AI 生成的代码将自动提取解耦并在沙箱内秒级热渲染。
+                    {isGenerating
+                      ? '复杂物理互动小游戏约需 20~45 秒，代码输出完成后将自动在右侧沙箱立即运行。'
+                      : '在左侧对话框输入想法，AI 生成的代码将自动提取解耦并在沙箱内秒级热渲染。'}
                   </p>
                 </div>
               </div>

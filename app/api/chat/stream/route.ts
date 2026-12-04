@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
         { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } }
       );
     }
-    const { messages, temperature = 0.7, max_tokens = 8192 } = await req.json();
+    const { messages, temperature = 0.7, max_tokens = 16384 } = await req.json();
 
     const config = getConfig();
     const apiKey = sanitizeApiKey(config.api_key);
@@ -164,21 +164,47 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ detail: '大模型返回流为空' }, { status: 500 });
     }
 
-    // Stream through SSE
+    // Stream through SSE with per-chunk inactivity timeout & graceful error emission
     const reader = upstreamResponse.body.getReader();
+    const encoder = new TextEncoder();
     const stream = new ReadableStream({
-      async start(controller) {
+      async start(streamController) {
+        const CHUNK_IDLE_MS = 45000;
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
         try {
           while (true) {
-            const { done, value } = await reader.read();
+            const readPromise = reader.read();
+            const timeoutPromise = new Promise<never>((_, reject) => {
+              idleTimer = setTimeout(() => {
+                reject(new Error('大模型流式输出等待超时，请重试或精简需求'));
+              }, CHUNK_IDLE_MS);
+            });
+            const { done, value } = await Promise.race([readPromise, timeoutPromise]);
+            if (idleTimer) {
+              clearTimeout(idleTimer);
+              idleTimer = null;
+            }
             if (done) break;
-            controller.enqueue(value);
+            streamController.enqueue(value);
           }
-          controller.close();
+          streamController.close();
         } catch (err: any) {
+          if (idleTimer) clearTimeout(idleTimer);
           console.error('Stream piping error:', err);
-          controller.error(err);
+          try {
+            await reader.cancel().catch(() => undefined);
+            const errPayload = JSON.stringify({
+              error: { message: err?.message || '流式传输中断，请重试' },
+            });
+            streamController.enqueue(encoder.encode(`\ndata: ${errPayload}\n\n`));
+          } catch {
+            // ignore enqueue after cancel
+          }
+          streamController.close();
         }
+      },
+      async cancel() {
+        await reader.cancel().catch(() => undefined);
       },
     });
 
