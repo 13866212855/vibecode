@@ -74,6 +74,11 @@ export function getDb(): Database.Database {
       detail TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS member_preferences (
+      member_id TEXT PRIMARY KEY,
+      settings_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
   instance = db;
   return db;
@@ -114,6 +119,24 @@ export function getClassIdsForMember(memberId: string): string[] {
   const ids = new Set<string>(direct.map((r) => r.class_id));
   if (own?.class_id) ids.add(own.class_id);
   return Array.from(ids);
+}
+
+export function getMemberPreferencesRow(memberId: string): { settings_json: string; updated_at: string } | undefined {
+  return getDb()
+    .prepare('SELECT settings_json, updated_at FROM member_preferences WHERE member_id = ?')
+    .get(memberId) as { settings_json: string; updated_at: string } | undefined;
+}
+
+export function upsertMemberPreferencesRow(memberId: string, settingsJson: string): string {
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(
+      `INSERT INTO member_preferences (member_id, settings_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(member_id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = excluded.updated_at`
+    )
+    .run(memberId, settingsJson, now);
+  return now;
 }
 
 export function audit(actorId: string, action: string, detail: unknown): void {

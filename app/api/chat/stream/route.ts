@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getConfig, sanitizeApiKey, isExpiredDemoKey } from '@/lib/config';
+import { getMemberPreferencesRow } from '@/lib/db';
 import { enhanceStudentPrompt } from '@/lib/prompt-enhancer';
+import { getEnabledSkillDetailsByIds } from '@/lib/skills';
 import { requireSession, authErrorResponse } from '@/lib/session';
 import { aiRateLimitKey, checkRateLimit } from '@/lib/rate-limit';
+import { DEFAULT_USER_AGENT_SETTINGS, sanitizeUserAgentSettings } from '@/lib/user-settings';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -48,7 +51,21 @@ export async function POST(req: NextRequest) {
         { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } }
       );
     }
-    const { messages, temperature = 0.7, max_tokens = 16384 } = await req.json();
+    const { messages, temperature = 0.7, max_tokens = 16384, skillIds, agentPreferences } = await req.json();
+
+    let savedPrefs = DEFAULT_USER_AGENT_SETTINGS;
+    const prefRow = getMemberPreferencesRow(session.sub);
+    if (prefRow) {
+      try {
+        savedPrefs = sanitizeUserAgentSettings(JSON.parse(prefRow.settings_json), DEFAULT_USER_AGENT_SETTINGS);
+      } catch {
+        savedPrefs = DEFAULT_USER_AGENT_SETTINGS;
+      }
+    }
+    const effectivePrefs = agentPreferences
+      ? sanitizeUserAgentSettings(agentPreferences, savedPrefs)
+      : savedPrefs;
+    const activeSkills = getEnabledSkillDetailsByIds(Array.isArray(skillIds) ? skillIds : []);
 
     const config = getConfig();
     const apiKey = sanitizeApiKey(config.api_key);
@@ -101,6 +118,8 @@ export async function POST(req: NextRequest) {
             modelName,
             isMultiTurn,
             previousAssistantMsg: lastAssistant ? String(lastAssistant.content) : undefined,
+            agentPreferences: effectivePrefs,
+            activeSkills,
           });
         }
         llmMessages.push({ role: msg.role, content });

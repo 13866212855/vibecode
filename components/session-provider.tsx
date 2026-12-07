@@ -85,8 +85,47 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    const handleChunkError = (message: string | undefined, name: string | undefined) => {
+      const isChunkError =
+        name === 'ChunkLoadError' ||
+        (typeof message === 'string' &&
+          (message.includes('ChunkLoadError') || message.includes('Loading chunk')));
+      if (!isChunkError) return;
+      try {
+        const key = `vibe_chunk_reload_${window.location.pathname}`;
+        const last = Number(sessionStorage.getItem(key) || '0');
+        if (Date.now() - last > 15000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+        }
+      } catch {
+        window.location.reload();
+      }
+    };
+
+    const onError = (event: ErrorEvent) => {
+      handleChunkError(event.message, event.error?.name);
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason as { message?: string; name?: string } | undefined;
+      handleChunkError(reason?.message, reason?.name);
+    };
+
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+
   const logout = useCallback(async () => {
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    }).catch(() => undefined);
     setUser(null);
   }, []);
 

@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { completePlatformLogin } from '@/lib/auth-flow';
 import { setSessionCookie } from '@/lib/cookie';
 import { getMemberByUsername } from '@/lib/db';
-import { localMemberLogin, localSuperadminLogin } from '@/lib/local-login';
+import { localMemberLogin } from '@/lib/local-login';
 import { platformLogin } from '@/lib/platform/client';
-import { getAuthMode, getStudentDirectLogin } from '@/lib/platform/config';
+import { getAuthMode, getStudentDirectLogin, getSuperadminUsername } from '@/lib/platform/config';
 import { AuthError } from '@/lib/platform/errors';
 import { checkRateLimit, loginRateLimitKey } from '@/lib/rate-limit';
 import { getClientIp } from '@/lib/request';
@@ -20,6 +20,10 @@ export async function POST(req: NextRequest) {
     const password = typeof body?.password === 'string' ? body.password : '';
     if (!username || !password) throw new AuthError(400, 'MISSING_FIELDS', '请输入用户名和密码');
 
+    if (body?.localAdmin === true || username === getSuperadminUsername()) {
+      throw new AuthError(403, 'SUPERADMIN_ADMIN_ROUTE_ONLY', '超级管理员请通过管理后台（/admin）登录');
+    }
+
     const clientIp = getClientIp(req);
     const limit = checkRateLimit(loginRateLimitKey('login', `${clientIp}:${username}`), 5, 15 * 60 * 1000);
     if (!limit.ok) {
@@ -29,19 +33,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let result: Awaited<ReturnType<typeof localSuperadminLogin>>;
+    let result: Awaited<ReturnType<typeof localMemberLogin>>;
     if (getAuthMode() === 'local') {
-      try {
-        result = await localSuperadminLogin(username, password);
-      } catch (error) {
-        if (error instanceof AuthError && error.status === 401) {
-          result = await localMemberLogin(username, password);
-        } else {
-          throw error;
-        }
-      }
-    } else if (body?.localAdmin === true) {
-      result = await localSuperadminLogin(username, password);
+      result = await localMemberLogin(username, password);
     } else {
       const directLogin = getStudentDirectLogin();
       const known = getMemberByUsername(username);
@@ -53,6 +47,9 @@ export async function POST(req: NextRequest) {
         throw new AuthError(403, 'STUDENT_DIRECT_LOGIN_DENIED', '学生请从个性化学习平台进入本应用');
       }
       result = await completePlatformLogin(platform.token);
+      if (result.session.role === 'superadmin') {
+        throw new AuthError(403, 'SUPERADMIN_ADMIN_ROUTE_ONLY', '超级管理员请通过管理后台（/admin）登录');
+      }
     }
 
     const res = NextResponse.json({

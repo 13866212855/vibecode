@@ -39,10 +39,14 @@ import {
   CloudUpload,
   User,
   Loader2,
+  SlidersHorizontal,
+  LogOut,
 } from 'lucide-react';
 import UploadProjectModal from '@/components/UploadProjectModal';
 import ProjectGalleryModal, { ProjectItem } from '@/components/ProjectGalleryModal';
 import SourceCodeEditorModal from '@/components/SourceCodeEditorModal';
+import AgentSettingsModal, { type SettingsSectionId } from '@/components/AgentSettingsModal';
+import SkillSelectorBar from '@/components/SkillSelectorBar';
 import { useSession } from '@/components/session-provider';
 import { getAuthorCredentials } from '@/lib/author-client';
 import {
@@ -52,6 +56,12 @@ import {
 } from '@/lib/project-bundler';
 import type { PromptStepCapture } from '@/lib/prompt-history';
 import { captureIframeScreenshot, captureHtmlOffscreen } from '@/lib/sandbox-screenshot';
+import type { AgentSkillSummary } from '@/lib/skills-types';
+import {
+  DEFAULT_USER_AGENT_SETTINGS,
+  sanitizeUserAgentSettings,
+  type UserAgentSettings,
+} from '@/lib/user-settings';
 
 interface ChatMessage {
   id: string;
@@ -98,7 +108,31 @@ export default function StudentWorkbench() {
     lines: 0,
   });
   const { config, user, logout, refresh: refreshSession } = useSession();
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [forbiddenNotice, setForbiddenNotice] = useState(false);
   const claimDone = useRef(false);
+
+  const handleLogout = useCallback(async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
+      await logout();
+    } finally {
+      window.location.replace('/login');
+    }
+  }, [isLoggingOut, logout]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('forbidden') === '1') {
+      const timer = window.setTimeout(() => setForbiddenNotice(true), 0);
+      params.delete('forbidden');
+      const nextSearch = params.toString();
+      window.history.replaceState(null, '', window.location.pathname + (nextSearch ? `?${nextSearch}` : ''));
+      return () => window.clearTimeout(timer);
+    }
+  }, []);
 
   useEffect(() => {
     if (!user || claimDone.current) return;
@@ -116,6 +150,18 @@ export default function StudentWorkbench() {
   // Theme & Skin states (Requirement 1: 首页添加皮肤设置 有亮/暗两种)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const isDark = theme === 'dark';
+
+  // Agent Settings & Multi-Skill Stacking states
+  const [agentSettings, setAgentSettings] = useState<UserAgentSettings>(DEFAULT_USER_AGENT_SETTINGS);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('creation');
+  const [settingsSaveStatus, setSettingsSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [availableSkills, setAvailableSkills] = useState<AgentSkillSummary[]>([]);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const settingsSaveTimerRef = useRef<number | null>(null);
+  const defaultSkillsAppliedRef = useRef(false);
 
   // Project Sharing & Upload states (Requirements 2 & 3)
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -196,6 +242,11 @@ export default function StudentWorkbench() {
   }, []);
 
   // Inject smart runtime capabilities, sound engine, and diagnostic probe into sandbox HTML
+  const sandboxSfxEnabled = agentSettings.sandbox.autoPlaySfx;
+  const sandboxPreferLight =
+    agentSettings.creation.canvasTheme === 'light' ||
+    (agentSettings.creation.canvasTheme === 'follow_ui' && theme === 'light');
+
   const injectSandboxProbe = useCallback((rawHtml: string): string => {
     if (!rawHtml) return '';
 
@@ -211,7 +262,9 @@ export default function StudentWorkbench() {
 ${!hasTailwind ? '<script async src="/vendor/tailwind-play.js"></script>' : ''}
 `;
 
-    // Base CSS to prevent white flash and ensure dark aesthetic container
+    // Base CSS to prevent white flash and match canvas theme preference
+    const baseBg = sandboxPreferLight ? '#f8fafc' : '#090d16';
+    const baseFg = sandboxPreferLight ? '#0f172a' : '#f8fafc';
     const baseStyle = `
 <style id="vibe-sandbox-base-css">
   html, body {
@@ -219,8 +272,8 @@ ${!hasTailwind ? '<script async src="/vendor/tailwind-play.js"></script>' : ''}
     padding: 0;
     width: 100%;
     height: 100%;
-    background-color: #090d16;
-    color: #f8fafc;
+    background-color: ${baseBg};
+    color: ${baseFg};
   }
 </style>
 `;
@@ -384,6 +437,7 @@ ${externalLibs}
 
   window.playSfx = window.playSound = function(type) {
     try {
+      if (!${sandboxSfxEnabled ? 'true' : 'false'}) return;
       var ctx = getAudioContext();
       if (!ctx) return;
       var now = ctx.currentTime;
@@ -664,7 +718,7 @@ ${externalLibs}
       return html.replace(/<html[^>]*>/i, '$&' + probeScript);
     }
     return probeScript + html;
-  }, []);
+  }, [sandboxSfxEnabled, sandboxPreferLight]);
 
   // Helper to remove any <think> tags emitted by reasoning models in content
   const stripThinking = (text: string): string => {
@@ -938,13 +992,51 @@ ${externalLibs}
     }
   }, []);
 
-  // Initialize theme from localStorage and fetch uploaded projects count
+  const persistAgentSettings = useCallback((nextSettings: UserAgentSettings) => {
+    setAgentSettings(nextSettings);
+    setTheme(nextSettings.appearance.theme);
+    try {
+      localStorage.setItem('vibe_theme', nextSettings.appearance.theme);
+      localStorage.setItem('vibe_agent_settings', JSON.stringify(nextSettings));
+    } catch {}
+
+    if (settingsSaveTimerRef.current) {
+      window.clearTimeout(settingsSaveTimerRef.current);
+    }
+    setSettingsSaveStatus('saving');
+    settingsSaveTimerRef.current = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/preferences', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ settings: nextSettings }),
+        });
+        setSettingsSaveStatus(res.ok ? 'saved' : 'error');
+      } catch {
+        setSettingsSaveStatus('error');
+      }
+    }, 220);
+  }, []);
+
+  // Initialize theme + cached settings from localStorage and fetch uploaded projects count
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
-        const savedTheme = localStorage.getItem('vibe_theme') as 'dark' | 'light';
-        if (savedTheme === 'light' || savedTheme === 'dark') {
+        const rawPrefs = localStorage.getItem('vibe_agent_settings');
+        const savedTheme = localStorage.getItem('vibe_theme') as 'dark' | 'light' | null;
+        if (rawPrefs) {
+          const parsed = sanitizeUserAgentSettings(JSON.parse(rawPrefs), DEFAULT_USER_AGENT_SETTINGS);
+          if (savedTheme === 'light' || savedTheme === 'dark') {
+            parsed.appearance.theme = savedTheme;
+          }
+          setAgentSettings(parsed);
+          setTheme(parsed.appearance.theme);
+        } else if (savedTheme === 'light' || savedTheme === 'dark') {
           setTheme(savedTheme);
+          setAgentSettings((prev) => ({
+            ...prev,
+            appearance: { ...prev.appearance, theme: savedTheme },
+          }));
         }
       } catch {}
       fetchProjectsCount();
@@ -952,13 +1044,66 @@ ${externalLibs}
     return () => window.clearTimeout(timer);
   }, [fetchProjectsCount]);
 
+  // Load shared skills catalog and server-persisted user agent settings once signed in
+  useEffect(() => {
+    if (!user) return;
+    let ignore = false;
+    const timer = window.setTimeout(() => {
+      if (ignore) return;
+      setSkillsLoading(true);
+      Promise.all([
+        fetch('/api/skills', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('/api/preferences', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ])
+        .then(([skillsData, prefsData]) => {
+          if (ignore) return;
+          const loadedSkills: AgentSkillSummary[] = Array.isArray(skillsData?.skills)
+            ? skillsData.skills
+            : [];
+          setAvailableSkills(loadedSkills);
+
+          if (prefsData?.settings) {
+            const clean = sanitizeUserAgentSettings(prefsData.settings, DEFAULT_USER_AGENT_SETTINGS);
+            setAgentSettings(clean);
+            setTheme(clean.appearance.theme);
+            try {
+              localStorage.setItem('vibe_theme', clean.appearance.theme);
+              localStorage.setItem('vibe_agent_settings', JSON.stringify(clean));
+            } catch {}
+            if (!defaultSkillsAppliedRef.current) {
+              defaultSkillsAppliedRef.current = true;
+              const enabledSet = new Set(loadedSkills.map((s) => s.id));
+              setSelectedSkillIds(clean.skills.defaultSkillIds.filter((id) => enabledSet.has(id)));
+            }
+          }
+        })
+        .finally(() => {
+          if (!ignore) setSkillsLoading(false);
+        });
+    }, 0);
+    return () => {
+      ignore = true;
+      window.clearTimeout(timer);
+    };
+  }, [user]);
+
   const toggleTheme = () => {
     const nextTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(nextTheme);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('vibe_theme', nextTheme);
-    }
+    persistAgentSettings({
+      ...agentSettings,
+      appearance: { ...agentSettings.appearance, theme: nextTheme },
+    });
   };
+
+  const handleToggleSkillId = useCallback((skillId: string) => {
+    setSelectedSkillIds((prev) => {
+      if (prev.includes(skillId)) {
+        return prev.filter((id) => id !== skillId);
+      }
+      if (prev.length >= 6) return prev;
+      return [...prev, skillId];
+    });
+  }, []);
 
   const attachStepScreenshot = useCallback(
     (stepId: string, captured: { dataUrl: string; previewUrl: string } | null) => {
@@ -1177,7 +1322,11 @@ ${externalLibs}
       const res = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: apiHistory }),
+        body: JSON.stringify({
+          messages: apiHistory,
+          skillIds: selectedSkillIds,
+          agentPreferences: agentSettings,
+        }),
         signal: abortControllerRef.current.signal,
       });
 
@@ -1312,16 +1461,20 @@ ${externalLibs}
           },
         ]);
 
-        if (alreadyLoadedSameHtml) {
-          // Iframe already loaded this exact HTML during streaming, so onLoad won't re-fire
-          scheduleStepCapture(assistantMsgId, finalCode, 650);
-        } else {
-          // Wait for iframe onLoad (resets to 900ms), with 2200ms safety fallback
-          scheduleStepCapture(assistantMsgId, finalCode, 2200);
+        if (agentSettings.sandbox.autoCaptureScreenshots) {
+          if (alreadyLoadedSameHtml) {
+            // Iframe already loaded this exact HTML during streaming, so onLoad won't re-fire
+            scheduleStepCapture(assistantMsgId, finalCode, 650);
+          } else {
+            // Wait for iframe onLoad (resets to 900ms), with 2200ms safety fallback
+            scheduleStepCapture(assistantMsgId, finalCode, 2200);
+            applySandboxHtml(finalCode);
+          }
+        } else if (!alreadyLoadedSameHtml) {
           applySandboxHtml(finalCode);
         }
 
-        if (window.innerWidth < 768) {
+        if (agentSettings.sandbox.autoPreviewOnFinish && window.innerWidth < 768) {
           setActiveTab('preview');
         }
       } else {
@@ -1399,6 +1552,8 @@ ${externalLibs}
     setConsoleLogs([]);
     if (iframeRef.current) iframeRef.current.srcdoc = '';
     if (fullscreenIframeRef.current) fullscreenIframeRef.current.srcdoc = '';
+    const enabledSet = new Set(availableSkills.map((s) => s.id));
+    setSelectedSkillIds(agentSettings.skills.defaultSkillIds.filter((id) => enabledSet.has(id)));
   };
 
   const handleApplyEditedCode = (newHtml: string, updatedFiles: ProjectFiles) => {
@@ -1757,32 +1912,73 @@ ${externalLibs}
           </button>
 
           {user && (
-            <div className="flex items-center space-x-1.5" title={`已登录：${user.name || user.username}`}>
-              <User className="w-3.5 h-3.5 text-emerald-500" />
-              <span className="hidden md:inline text-xs text-slate-500">
-                {(user.name || user.username).slice(0, 12)}
-                {user.role === 'superadmin' ? ' · 超管' : user.role === 'teacher' ? ' · 教师' : ''}
+            <div
+              className={`hidden md:inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${
+                isDark
+                  ? 'bg-slate-900 border-slate-800 text-slate-200'
+                  : 'bg-slate-100 border-slate-300 text-slate-700'
+              }`}
+              title={`已登录：${user.name || user.username}`}
+            >
+              <User className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span className="max-w-[96px] truncate font-medium">
+                {user.name || user.username}
               </span>
+              {user.role !== 'student' && (
+                <span className="text-[11px] text-emerald-500 font-semibold">
+                  {user.role === 'superadmin' ? '超管' : '教师'}
+                </span>
+              )}
             </div>
           )}
           {config?.mode === 'platform' && config.ssoEnabled && (
             <a
               href={config.ssoEntryUrl}
               title="返回个性化学习平台"
-              className="p-1.5 rounded-xl border transition text-slate-500 hover:text-slate-900 bg-slate-100 border-slate-300"
+              className={`p-1.5 rounded-xl border transition ${
+                isDark
+                  ? 'text-slate-300 hover:text-white bg-slate-900 border-slate-800 hover:bg-slate-800'
+                  : 'text-slate-600 hover:text-slate-900 bg-slate-100 border-slate-300 hover:bg-slate-200'
+              }`}
             >
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           )}
           <button
-            onClick={async () => {
-              await logout();
-              window.location.href = '/login';
-            }}
-            title="退出登录"
-            className="p-1.5 rounded-xl border transition text-slate-500 hover:text-slate-900 bg-slate-100 border-slate-300"
+            type="button"
+            onClick={handleLogout}
+            disabled={isLoggingOut}
+            title="退出当前账号登录"
+            className={`inline-flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-xl border transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+              isDark
+                ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/30'
+                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+            }`}
           >
-            <X className="w-3.5 h-3.5" />
+            {isLoggingOut ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <LogOut className="w-3.5 h-3.5" />
+            )}
+            <span className="sm:hidden">{isLoggingOut ? '退出中' : '退出'}</span>
+            <span className="hidden sm:inline">{isLoggingOut ? '退出中...' : '退出登录'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsSection('creation');
+              setIsSettingsOpen(true);
+            }}
+            className={`inline-flex items-center space-x-1 px-2.5 py-1.5 text-xs font-medium rounded-xl border transition cursor-pointer whitespace-nowrap shrink-0 ${
+              isDark
+                ? 'text-slate-200 hover:text-white bg-slate-900 border-slate-800 hover:bg-slate-800'
+                : 'text-slate-700 hover:text-slate-900 bg-slate-100 border-slate-300 hover:bg-slate-200'
+            }`}
+            title="智能体设置（创作偏好、沙箱交互、技能组合、账号管理）"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-500" />
+            <span>设置</span>
           </button>
 
           <Link
@@ -1798,6 +1994,26 @@ ${externalLibs}
           </Link>
         </div>
       </header>
+
+      {forbiddenNotice && (
+        <div
+          className={`px-4 py-2 text-xs border-b flex items-center justify-between gap-3 shrink-0 ${
+            isDark
+              ? 'bg-amber-500/10 border-amber-500/20 text-amber-200'
+              : 'bg-amber-50 border-amber-200 text-amber-800'
+          }`}
+        >
+          <span>仅教师或超级管理员可访问后台；如需使用管理员账号登录 /admin，请先点击右上角「退出登录」。</span>
+          <button
+            type="button"
+            onClick={() => setForbiddenNotice(false)}
+            className="p-1 rounded hover:bg-black/10 cursor-pointer"
+            aria-label="关闭提示"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Main Workspace */}
       <div className="flex-1 flex overflow-hidden relative">
@@ -1908,12 +2124,26 @@ ${externalLibs}
                 </div>
 
                 {msg.role === 'user' ? (
-                  <div className="bg-emerald-600 text-white px-4 py-2.5 rounded-2xl rounded-br-sm max-w-[88%] text-xs sm:text-sm shadow-sm whitespace-pre-wrap break-words">
+                  <div
+                    className={`bg-emerald-600 text-white rounded-2xl rounded-br-sm max-w-[88%] shadow-sm whitespace-pre-wrap break-words ${
+                      agentSettings.appearance.uiDensity === 'compact'
+                        ? 'px-3 py-2 text-xs'
+                        : agentSettings.appearance.uiDensity === 'comfortable'
+                        ? 'px-4 py-3 text-sm leading-relaxed'
+                        : 'px-4 py-2.5 text-xs sm:text-sm'
+                    }`}
+                  >
                     {msg.content}
                   </div>
                 ) : (
                   <div
-                    className={`px-4 py-3 rounded-2xl rounded-bl-sm max-w-[96%] text-xs sm:text-sm shadow-sm space-y-2.5 border transition-colors ${
+                    className={`rounded-2xl rounded-bl-sm max-w-[96%] shadow-sm space-y-2.5 border transition-colors ${
+                      agentSettings.appearance.uiDensity === 'compact'
+                        ? 'px-3 py-2 text-xs'
+                        : agentSettings.appearance.uiDensity === 'comfortable'
+                        ? 'px-4 py-3.5 text-sm leading-relaxed'
+                        : 'px-4 py-3 text-xs sm:text-sm'
+                    } ${
                       isDark
                         ? 'bg-slate-900 border-slate-800 text-slate-200'
                         : 'bg-white border-slate-200 text-slate-800 shadow-xs'
@@ -2174,7 +2404,27 @@ ${externalLibs}
               </div>
             )}
 
-            <div className="p-3.5">
+            {!isGenerating && (
+              <SkillSelectorBar
+                skills={availableSkills}
+                selectedSkillIds={selectedSkillIds}
+                onToggleSkill={handleToggleSkillId}
+                onClearSkills={() => setSelectedSkillIds([])}
+                onOpenSettingsSkills={() => {
+                  setSettingsSection('skills');
+                  setIsSettingsOpen(true);
+                }}
+                slashOpen={Boolean(!slashDismissed && /(?:^|\s)\/[^\s/]*$/.test(input))}
+                slashQuery={(input.match(/(?:^|\s)\/([^\s/]*)$/)?.[1]) || ''}
+                onCloseSlash={() => setSlashDismissed(true)}
+                onConsumeSlashCommand={() => {
+                  setInput((prev) => prev.replace(/(?:^|\s)\/[^\s/]*$/, '').trimStart());
+                }}
+                isDark={isDark}
+              />
+            )}
+
+            <div className="p-3.5 pt-2">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -2184,8 +2434,15 @@ ${externalLibs}
               >
                 <textarea
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={(e) => {
+                    setSlashDismissed(false);
+                    setInput(e.target.value);
+                  }}
                   onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setSlashDismissed(true);
+                      return;
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       handleSendMessage();
@@ -2193,8 +2450,14 @@ ${externalLibs}
                   }}
                   disabled={isGenerating}
                   rows={3}
-                  placeholder="描述你的想法，如：'制作一个翻转卡片配对记忆小游戏'，或'把刚刚的战机改为鼠标直接拖拽，加点爆炸音效'..."
-                  className={`w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border transition resize-none disabled:opacity-60 focus:outline-none focus:ring-1 ${
+                  placeholder="描述你的想法，或输入 / 快捷叠加教师发布的技能包，如：'制作一个翻转卡片配对记忆小游戏'..."
+                  className={`w-full rounded-xl px-3.5 py-2.5 border transition resize-none disabled:opacity-60 focus:outline-none focus:ring-1 ${
+                    agentSettings.appearance.uiDensity === 'compact'
+                      ? 'text-xs'
+                      : agentSettings.appearance.uiDensity === 'comfortable'
+                      ? 'text-sm'
+                      : 'text-xs sm:text-sm'
+                  } ${
                     isDark
                       ? 'bg-slate-900 border-slate-800 text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:ring-emerald-500'
                       : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-emerald-600 focus:ring-emerald-500 focus:bg-white'
@@ -2406,22 +2669,26 @@ ${externalLibs}
                 )}
               </div>
               <div className="flex items-center space-x-2 shrink-0">
-                <button
-                  onClick={handleAutoFixError}
-                  className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-xs font-semibold shadow transition flex items-center space-x-1"
-                  title="让 AI 定位并尝试修复报错代码"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>⚡ 修复报错</span>
-                </button>
-                <button
-                  onClick={handleSafeFallbackRewrite}
-                  className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded text-xs font-bold shadow transition flex items-center space-x-1"
-                  title="连续报错或画面残缺时，点击彻底抛弃破损代码，让 AI 重新生成一个保证能玩的极简标准版"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 text-slate-950" />
-                  <span>🛡️ 保底重写稳定版</span>
-                </button>
+                {agentSettings.promptMode.autoFixHints && (
+                  <>
+                    <button
+                      onClick={handleAutoFixError}
+                      className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-xs font-semibold shadow transition flex items-center space-x-1"
+                      title="让 AI 定位并尝试修复报错代码"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      <span>⚡ 修复报错</span>
+                    </button>
+                    <button
+                      onClick={handleSafeFallbackRewrite}
+                      className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded text-xs font-bold shadow transition flex items-center space-x-1"
+                      title="连续报错或画面残缺时，点击彻底抛弃破损代码，让 AI 重新生成一个保证能玩的极简标准版"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-950" />
+                      <span>🛡️ 保底重写稳定版</span>
+                    </button>
+                  </>
+                )}
                 <button
                   onClick={() => setSandboxError(null)}
                   className="p-1 text-rose-400 hover:text-rose-200 rounded"
@@ -2901,6 +3168,34 @@ ${externalLibs}
           setActiveTab('chat');
         }}
       />
+
+      {/* Agent Settings Modal */}
+      {isSettingsOpen && (
+        <AgentSettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          initialSection={settingsSection}
+          settings={agentSettings}
+          onUpdateSettings={persistAgentSettings}
+          onResetSettings={() => {
+            persistAgentSettings(DEFAULT_USER_AGENT_SETTINGS);
+            setSelectedSkillIds([]);
+          }}
+          onClearLocalDraft={() => {
+            handleNewProject();
+          }}
+          saveStatus={settingsSaveStatus}
+          skills={availableSkills}
+          skillsLoading={skillsLoading}
+          onApplyDefaultSkillsToCurrent={(ids) => {
+            const enabledSet = new Set(availableSkills.map((s) => s.id));
+            setSelectedSkillIds(ids.filter((id) => enabledSet.has(id)).slice(0, 6));
+            setIsSettingsOpen(false);
+          }}
+          user={user}
+          onLogout={handleLogout}
+        />
+      )}
     </div>
   );
 }

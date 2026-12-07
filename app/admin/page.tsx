@@ -33,8 +33,10 @@ import {
   Cpu,
   Sparkles,
   CheckCheck,
+  FileArchive,
 } from 'lucide-react';
 import AdminProjectsTab from '@/components/AdminProjectsTab';
+import AdminSkillManager from '@/components/AdminSkillManager';
 import PlatformAdminPanel from '@/components/PlatformAdminPanel';
 import { useSession } from '@/components/session-provider';
 
@@ -185,8 +187,21 @@ export default function AdminPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'config' | 'lan' | 'docker' | 'projects' | 'platform'>('config');
-  const { config: authConfig, refresh: refreshSession, logout: logoutSession } = useSession();
+  const [activeTab, setActiveTab] = useState<'config' | 'skills' | 'lan' | 'docker' | 'projects' | 'platform'>('config');
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    if (tabParam === 'skills' || tabParam === 'lan' || tabParam === 'docker' || tabParam === 'projects' || tabParam === 'platform') {
+      const timer = window.setTimeout(() => setActiveTab(tabParam), 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, []);
+  const {
+    config: authConfig,
+    loading: sessionLoading,
+    refresh: refreshSession,
+    logout: logoutSession,
+  } = useSession();
   const [confirmPassword, setConfirmPassword] = useState('');
   const [config, setConfig] = useState({
     base_url: 'https://apihub.agnes-ai.com/v1/',
@@ -449,6 +464,7 @@ export default function AdminPage() {
 
   const handleLogout = async () => {
     await logoutSession();
+    await refreshSession();
     setIsLoggedIn(false);
     setPassword('');
     setConfirmPassword('');
@@ -716,16 +732,22 @@ export default function AdminPage() {
                   <ShieldCheck className="w-7 h-7 text-emerald-400" />
                 </div>
                 <h2 className="text-xl font-bold text-white tracking-tight">
-                  {authConfig?.superadminNeedsSetup ? '首次初始化管理员密码' : '教师管理员身份验证'}
+                  {authConfig?.superadminNeedsSetup ? '首次初始化超级管理员密码' : '超级管理员 / 教师控制台登录'}
                 </h2>
                 <p className="text-xs text-slate-400">
                   {authConfig?.superadminNeedsSetup
-                    ? '当前尚未设置超级管理员密码，请先设置初始密码以锁定控制台'
-                    : '请验证管理凭据后访问社团配置与管控平台'}
+                    ? '当前环境尚未设置超级管理员密码，请先设置初始密码以启用并锁定控制台'
+                    : '超级管理员仅限通过此 /admin 页面验证登录'}
                 </p>
               </div>
 
-              {/* Login / First-run Setup Form */}
+              {sessionLoading && !authConfig ? (
+                <div className="py-10 flex flex-col items-center justify-center space-y-3 text-xs text-slate-400">
+                  <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+                  <span>正在加载管理员配置...</span>
+                </div>
+              ) : (
+              /* Login / First-run Setup Form */
               <form onSubmit={handleLogin} className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-300">
@@ -846,11 +868,17 @@ export default function AdminPage() {
                   )}
                 </button>
               </form>
+              )}
 
               {/* Security Privacy Notice */}
-              <div className="pt-2 border-t border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-center space-x-2">
-                <Shield className="w-3.5 h-3.5 text-emerald-400" />
-                <span>受保护的管理通道 · 仅限高中社团授课教师授权访问</span>
+              <div className="pt-3 border-t border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                <div className="flex items-center space-x-1.5">
+                  <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>受保护的管理通道</span>
+                </div>
+                <Link href="/login" className="text-emerald-400 hover:text-emerald-300 hover:underline whitespace-nowrap">
+                  学生 / 教师登录入口 →
+                </Link>
               </div>
             </div>
           </div>
@@ -908,6 +936,18 @@ export default function AdminPage() {
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-bold">
                   管理
                 </span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('skills')}
+                className={`flex-1 min-w-[140px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium transition flex items-center justify-center space-x-2 ${
+                  activeTab === 'skills'
+                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-950 font-semibold'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                }`}
+              >
+                <FileArchive className="w-4 h-4" />
+                <span>技能包管理</span>
               </button>
 
               <button
@@ -1841,6 +1881,7 @@ export default function AdminPage() {
 
             {/* Tab 4: Student Projects Management */}
             {activeTab === 'projects' && <AdminProjectsTab />}
+            {activeTab === 'skills' && <AdminSkillManager />}
             {activeTab === 'platform' && <PlatformAdminPanel />}
           </div>
         )}

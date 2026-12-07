@@ -45,6 +45,17 @@ export async function middleware(req: NextRequest) {
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     if (!isTrustedOrigin(req)) return json(403, '请求来源校验失败');
   }
+  if (pathname === '/admin') {
+    const adminSession = await verifySession(req.cookies.get(SESSION_COOKIE)?.value);
+    if (!adminSession) return NextResponse.next();
+    if (adminSession.role !== 'superadmin' && adminSession.role !== 'teacher') {
+      const url = req.nextUrl.clone();
+      url.pathname = '/';
+      url.search = '?forbidden=1';
+      return NextResponse.redirect(url);
+    }
+    return NextResponse.next();
+  }
   if (PUBLIC_PATHS.has(pathname)) return NextResponse.next();
 
   const session = await verifySession(req.cookies.get(SESSION_COOKIE)?.value);
@@ -67,12 +78,6 @@ export async function middleware(req: NextRequest) {
   }
   if (pathname.startsWith('/api/admin/') && session.role !== 'superadmin' && session.role !== 'teacher') {
     return json(403, '无权访问管理接口');
-  }
-  if (pathname === '/admin' && session.role !== 'superadmin' && session.role !== 'teacher') {
-    const url = req.nextUrl.clone();
-    url.pathname = '/';
-    url.search = '?forbidden=1';
-    return NextResponse.redirect(url);
   }
 
   return NextResponse.next();
