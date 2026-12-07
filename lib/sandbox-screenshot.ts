@@ -291,7 +291,8 @@ function isOpaqueColor(color: string | undefined): boolean {
   if (!color) return false;
   const c = color.trim().toLowerCase();
   if (!c || c === 'transparent' || c === 'none') return false;
-  if (c.startsWith('rgba(') && c.endsWith(', 0)')) return false;
+  const rgbaMatch = c.match(/^rgba?\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/);
+  if (rgbaMatch && parseFloat(rgbaMatch[1]) <= 0) return false;
   return true;
 }
 
@@ -333,6 +334,9 @@ async function renderDirectDomAndCanvasComposite(
   for (const el of elements) {
     const tag = el.tagName?.toUpperCase() || '';
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'HEAD' || tag === 'META' || tag === 'TITLE') {
+      continue;
+    }
+    if (tag !== 'SVG' && typeof el.closest === 'function' && el.closest('svg')) {
       continue;
     }
 
@@ -380,6 +384,17 @@ async function renderDirectDomAndCanvasComposite(
         svgClone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
         if (!svgClone.getAttribute('width')) svgClone.setAttribute('width', String(Math.round(rect.width)));
         if (!svgClone.getAttribute('height')) svgClone.setAttribute('height', String(Math.round(rect.height)));
+
+        const inlineCss = Array.from(doc.querySelectorAll('style'))
+          .map((s) => s.textContent || '')
+          .filter((t) => t.trim() && !t.includes('@import'))
+          .join('\n');
+        if (inlineCss) {
+          const defs = doc.createElementNS('http://www.w3.org/2000/svg', 'style');
+          defs.textContent = inlineCss;
+          svgClone.insertBefore(defs, svgClone.firstChild);
+        }
+
         const svgStr = new XMLSerializer().serializeToString(svgClone);
         const svgImg = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`, 2500);
         ctx.save();
@@ -510,8 +525,12 @@ export async function captureIframeScreenshot(
   });
 
   const rect = iframe.getBoundingClientRect();
-  const vw = Math.max(win.innerWidth || Math.round(rect.width) || 960, 320);
-  const vh = Math.max(win.innerHeight || Math.round(rect.height) || 600, 240);
+  if (rect.width < 10 || rect.height < 10 || win.innerWidth < 10 || win.innerHeight < 10) {
+    // Hidden iframe (e.g. mobile chat tab active) - fall back to captureHtmlOffscreen
+    return null;
+  }
+  const vw = Math.max(win.innerWidth || Math.round(rect.width), 320);
+  const vh = Math.max(win.innerHeight || Math.round(rect.height), 240);
 
   const maxOutWidth = 720;
   const scale = Math.min(1, maxOutWidth / vw);
