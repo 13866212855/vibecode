@@ -16,6 +16,7 @@ interface EnhanceOptions {
   agentPreferences?: UserAgentSettings;
   activeSkills?: AgentSkillDetail[];
   userRole?: 'student' | 'teacher' | 'superadmin';
+  hasImages?: boolean;
 }
 
 function buildAgentContextBlock(options: EnhanceOptions): string {
@@ -112,6 +113,29 @@ export function enhanceStudentPrompt(originalPrompt: string, options: EnhanceOpt
     prompt.includes('【多轮迭代修改构建铁律')
   ) {
     return `${prompt}${contextSuffix}`;
+  }
+
+  // 0.5 多模态图片/截图分析与视觉辅助编程
+  if (options.hasImages) {
+    const isDefaultImageOnlyPrompt = prompt === '请分析我发送的图片/截图。';
+    const wantsCodeOutput =
+      /做一|制作|创建|生成|编写|开发|仿照|复刻|还原|实现一个|修改代码|重写|重构|改成|换成|修复.*代码|修好|帮我改/.test(prompt);
+    const wantsPureAnalysis =
+      isDefaultImageOnlyPrompt ||
+      (!wantsCodeOutput &&
+        /分析|看看|怎么回事|原因|解释|识别|提取|读一下|什么意思|哪里错|为什么|问题|诊断|检查|评估|截图/.test(prompt));
+
+    if (wantsPureAnalysis) {
+      return `用户发送了图片/截图，并附带需求：“${prompt}”
+
+【${modelLabel} 视觉截图分析与开发协助指引】：
+1. 请仔细观察用户上传的图片/截图中的所有细节（包括界面布局、文案、控制台报错堆栈、代码片段、样式异常或图表内容）。
+2. 请用清晰、有条理的中文直接回答与分析图片中的内容：
+   - 若为报错或异常截图：准确指出错误原因、出错位置与具体的修复步骤；
+   - 若为界面/设计稿/效果截图：总结核心交互、视觉布局要点及可改进之处；
+   - 若为其他内容（题目、流程图、文档等）：精准提炼关键信息并解答。
+3. 仅当用户在提问中明确要求生成或修改网页应用时，才输出唯一的完整 <!DOCTYPE html> ... </html> 单文件代码块；若用户仅需分析解答，直接给出清晰实用的文字分析即可，不必强行输出完整 HTML。${contextSuffix}`;
+    }
   }
 
   // 1. 错误自愈增强 (Auto-Fix Prompt)
@@ -264,7 +288,7 @@ ${inheritHint}直接输出唯一一个从 <!DOCTYPE html> 到 </html> 的完整�
       prompt.includes('加速') ||
       prompt.includes('减速') ||
       prompt.includes('不要') ||
-      prompt.length <= 15
+      (!options.hasImages && prompt.length <= 15)
     );
 
   if (isModificationIntent) {

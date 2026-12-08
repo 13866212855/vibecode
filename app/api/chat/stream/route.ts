@@ -6,6 +6,7 @@ import { getEnabledSkillDetailsByIds } from '@/lib/skills';
 import { requireSession, authErrorResponse } from '@/lib/session';
 import { aiRateLimitKey, checkRateLimit } from '@/lib/rate-limit';
 import { DEFAULT_USER_AGENT_SETTINGS, sanitizeUserAgentSettings } from '@/lib/user-settings';
+import { MAX_CHAT_IMAGES, sanitizeIncomingChatImages } from '@/lib/chat-images';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -37,6 +38,12 @@ function formatUpstreamError(status: number, errText: string, modelName: string,
   }
   if (status === 404) {
     return `大模型接口地址或模型名称不存在 [404]：请检查教师后台 (/admin) 中的 Base URL 与模型名称 (${modelName})。\n原始返回：${errText}`;
+  }
+  if (
+    (status === 400 || status === 422) &&
+    /image_url|multimodal|vision|does not support image|content.*string|unknown variant/i.test(errText)
+  ) {
+    return `当前默认模型（${modelName}）暂不支持图片/视觉识别输入 [${status}]。请教师前往管理后台 (/admin) 切换支持多模态视觉的模型（例如 agnes-2.5-flash、glm-4v-plus 等）后再发送图片。\n原始返回：${errText}`;
   }
   return `大模型接口返回异常 [${status}]: ${errText}`;
 }
@@ -99,31 +106,74 @@ export async function POST(req: NextRequest) {
 
     // Inject strict system prompt
     const systemPrompt = config.system_prompt;
-    const llmMessages = [{ role: 'system', content: systemPrompt }];
+    type LlmContentPart =
+      | { type: 'text'; text: string }
+      | { type: 'image_url'; image_url: { url: string } };
+    const llmMessages: Array<{ role: string; content: string | LlmContentPart[] }> = [
+      { role: 'system', content: systemPrompt },
+    ];
 
     if (Array.isArray(messages)) {
-      const validMessages = messages.filter(
-        (msg) => msg && (msg.role === 'user' || msg.role === 'assistant') && msg.content
-      );
+      const validMessages = messages
+        .map((msg) => {
+          if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) return null;
+          const rawText = typeof msg.content === 'string' ? msg.content : '';
+          const validImages = msg.role === 'user' ? sanitizeIncomingChatImages(msg.images, MAX_CHAT_IMAGES) : [];
+          if (!rawText.trim() && validImages.length === 0) return null;
+          return {
+            role: msg.role as 'user' | 'assistant',
+            content: rawText,
+            images: validImages,
+          };
+        })
+        .filter((m): m is { role: 'user' | 'assistant'; content: string; images: ReturnType<typeof sanitizeIncomingChatImages> } => Boolean(m));
+
+      let totalImagesBudget = 6;
+      const preparedImagesPerIndex = new Map<number, ReturnType<typeof sanitizeIncomingChatImages>>();
+      for (let i = validMessages.length - 1; i >= 0; i--) {
+        const imgs = validMessages[i].images;
+        if (imgs.length > 0 && totalImagesBudget > 0) {
+          const slice = imgs.slice(0, totalImagesBudget);
+          preparedImagesPerIndex.set(i, slice);
+          totalImagesBudget -= slice.length;
+        }
+      }
 
       validMessages.forEach((msg, index) => {
-        let content = String(msg.content);
+        const attachedImages = preparedImagesPerIndex.get(index) || [];
+        const hasImages = attachedImages.length > 0;
+        let textContent = msg.content.trim();
+        if (!textContent && hasImages) {
+          textContent = '请分析我发送的图片/截图。';
+        }
         if (msg.role === 'user' && index === validMessages.length - 1) {
           const isMultiTurn = validMessages.some((m, idx) => idx < index && m.role === 'assistant');
           const lastAssistant = validMessages
             .slice(0, index)
             .reverse()
             .find((m) => m.role === 'assistant');
-          content = enhanceStudentPrompt(content, {
+          textContent = enhanceStudentPrompt(textContent, {
             modelName,
             isMultiTurn,
             previousAssistantMsg: lastAssistant ? String(lastAssistant.content) : undefined,
             agentPreferences: effectivePrefs,
             activeSkills,
             userRole: session.role,
+            hasImages,
           });
         }
-        llmMessages.push({ role: msg.role, content });
+        if (hasImages) {
+          const parts: LlmContentPart[] = [
+            { type: 'text', text: textContent },
+            ...attachedImages.map((img) => ({
+              type: 'image_url' as const,
+              image_url: { url: img.dataUrl },
+            })),
+          ];
+          llmMessages.push({ role: msg.role, content: parts });
+        } else {
+          llmMessages.push({ role: msg.role, content: textContent });
+        }
       });
     }
 

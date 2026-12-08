@@ -41,6 +41,7 @@ import {
   Loader2,
   SlidersHorizontal,
   LogOut,
+  ImagePlus,
 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import type { ProjectItem } from '@/components/ProjectGalleryModal';
@@ -66,15 +67,22 @@ import {
   sanitizeUserAgentSettings,
   type UserAgentSettings,
 } from '@/lib/user-settings';
+import {
+  MAX_CHAT_IMAGES,
+  compressImageFileToAttachment,
+  type ChatImageAttachment,
+} from '@/lib/chat-images';
 
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  images?: ChatImageAttachment[];
   reasoning?: string;
   isStreaming?: boolean;
   isError?: boolean;
   isIncomplete?: boolean;
+  isAnalysisReply?: boolean;
   isSystemNotice?: boolean;
 }
 
@@ -218,6 +226,13 @@ export default function StudentWorkbench() {
   const [autoFixPaused, setAutoFixPaused] = useState(false);
   const [autoFixNotice, setAutoFixNotice] = useState('');
 
+  const [pendingImages, setPendingImages] = useState<ChatImageAttachment[]>([]);
+  const [isProcessingImages, setIsProcessingImages] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState('');
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
+
   const chatEndRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const fullscreenIframeRef = useRef<HTMLIFrameElement>(null);
@@ -228,7 +243,11 @@ export default function StudentWorkbench() {
   const autoFixRoundRef = useRef(0);
   const lastErrorLogRef = useRef<{ message: string; at: number }>({ message: '', at: 0 });
   const handleSendMessageRef = useRef<
-    (customPrompt?: string, displayPrompt?: string, opts?: { isAutoFix?: boolean }) => Promise<void>
+    (
+      customPrompt?: string,
+      displayPrompt?: string,
+      opts?: { isAutoFix?: boolean; images?: ChatImageAttachment[] }
+    ) => Promise<void>
   >(async () => {});
 
   const [sandboxReloadTick, setSandboxReloadTick] = useState(0);
@@ -1398,14 +1417,117 @@ ${externalLibs}
     }
   };
 
+  const addChatImageFiles = useCallback(
+    async (rawFiles: File[]) => {
+      const imageFiles = rawFiles.filter((f) => f && f.type.startsWith('image/'));
+      if (imageFiles.length === 0) return;
+
+      const remainingSlots = MAX_CHAT_IMAGES - pendingImages.length;
+      if (remainingSlots <= 0) {
+        setImageUploadError(`单条消息最多支持附加 ${MAX_CHAT_IMAGES} 张图片，请先删除部分后再上传`);
+        return;
+      }
+
+      setImageUploadError('');
+      setIsProcessingImages(true);
+      const filesToProcess = imageFiles.slice(0, remainingSlots);
+      const skippedCount = imageFiles.length - filesToProcess.length;
+
+      try {
+        const settled = await Promise.allSettled(
+          filesToProcess.map((file) => compressImageFileToAttachment(file))
+        );
+        const added: ChatImageAttachment[] = [];
+        const errs: string[] = [];
+        settled.forEach((res) => {
+          if (res.status === 'fulfilled') {
+            added.push(res.value);
+          } else {
+            errs.push(res.reason?.message || '图片处理失败');
+          }
+        });
+        if (added.length > 0) {
+          setPendingImages((prev) => [...prev, ...added].slice(0, MAX_CHAT_IMAGES));
+        }
+        if (skippedCount > 0) {
+          errs.push(`已自动忽略超出上限的 ${skippedCount} 张图片（最多 ${MAX_CHAT_IMAGES} 张）`);
+        }
+        if (errs.length > 0) {
+          setImageUploadError(errs[0]);
+        }
+      } finally {
+        setIsProcessingImages(false);
+      }
+    },
+    [pendingImages.length]
+  );
+
+  const handleImageFileSelect = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length > 0) {
+        void addChatImageFiles(files);
+      }
+    },
+    [addChatImageFiles]
+  );
+
+  const handleInputPaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const clipboard = e.clipboardData;
+      if (!clipboard) return;
+
+      const pastedImages: File[] = [];
+      if (clipboard.items && clipboard.items.length > 0) {
+        for (let i = 0; i < clipboard.items.length; i++) {
+          const item = clipboard.items[i];
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) pastedImages.push(file);
+          }
+        }
+      }
+      if (pastedImages.length === 0 && clipboard.files && clipboard.files.length > 0) {
+        for (let i = 0; i < clipboard.files.length; i++) {
+          const f = clipboard.files[i];
+          if (f.type.startsWith('image/')) pastedImages.push(f);
+        }
+      }
+
+      if (pastedImages.length > 0) {
+        const pastedText = clipboard.getData('text/plain');
+        if (!pastedText) {
+          e.preventDefault();
+        }
+        void addChatImageFiles(pastedImages);
+      }
+    },
+    [addChatImageFiles]
+  );
+
+  const handleRemovePendingImage = useCallback((id: string) => {
+    setPendingImages((prev) => prev.filter((img) => img.id !== id));
+    setImageUploadError('');
+  }, []);
+
   // Handle Send Message
   const handleSendMessage = async (
     customPrompt?: string,
     displayPrompt?: string,
-    opts?: { isAutoFix?: boolean }
+    opts?: { isAutoFix?: boolean; images?: ChatImageAttachment[] }
   ) => {
-    const textToSend = (customPrompt || input).trim();
-    if (!textToSend || isGenerating) return;
+    const rawPrompt = (customPrompt !== undefined ? customPrompt : input).trim();
+    const imagesToSend =
+      opts?.images !== undefined
+        ? opts.images
+        : customPrompt !== undefined
+        ? []
+        : pendingImages;
+
+    if ((!rawPrompt && imagesToSend.length === 0) || isGenerating || isProcessingImages) return;
+
+    const textToSend = rawPrompt || '请分析我发送的图片/截图。';
 
     if (!opts?.isAutoFix) {
       autoFixRoundRef.current = 0;
@@ -1416,7 +1538,7 @@ ${externalLibs}
       sandboxErrorRef.current = null;
     }
 
-    const cleanRecordedPrompt = (displayPrompt || textToSend).trim();
+    const cleanRecordedPrompt = (displayPrompt || rawPrompt || '图片截图分析').trim();
 
     // Ensure the currently displayed step's screenshot is captured before replacing the sandbox
     const prevSteps = promptStepsRef.current;
@@ -1429,13 +1551,22 @@ ${externalLibs}
       }
     }
 
-    setInput('');
+    if (customPrompt === undefined) {
+      setInput('');
+      setPendingImages([]);
+      setImageUploadError('');
+    }
     const userMsgId = createMessageId('user');
     const assistantMsgId = createMessageId('asst');
 
     const newMessages: ChatMessage[] = [
       ...messages,
-      { id: userMsgId, role: 'user', content: textToSend },
+      {
+        id: userMsgId,
+        role: 'user',
+        content: rawPrompt,
+        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+      },
       { id: assistantMsgId, role: 'assistant', content: '', isStreaming: true },
     ];
     setMessages(newMessages);
@@ -1443,11 +1574,52 @@ ${externalLibs}
     setIsGenerating(true);
     setTimeout(scrollToBottom, 50);
 
+    const cleanHistoryMsgs = messages.filter(
+      (m) =>
+        !m.isError &&
+        !m.isIncomplete &&
+        !m.content.startsWith('⚠️ 出错') &&
+        (m.content.trim().length > 0 || (m.images && m.images.length > 0))
+    );
+    // Keep image payloads only on the most recent prior image message + current message to keep requests fast
+    let keptPriorImageTurn = false;
+    const mappedHistory = [...cleanHistoryMsgs]
+      .reverse()
+      .map((m) => {
+        let msgImages: Array<{ id: string; name: string; mimeType: string; dataUrl: string }> | undefined;
+        if (m.role === 'user' && m.images && m.images.length > 0 && !keptPriorImageTurn && imagesToSend.length === 0) {
+          keptPriorImageTurn = true;
+          msgImages = m.images.map((img) => ({
+            id: img.id,
+            name: img.name,
+            mimeType: img.mimeType,
+            dataUrl: img.dataUrl,
+          }));
+        }
+        return {
+          role: m.role,
+          content: m.content.trim() || (m.images?.length ? '请分析我发送的图片/截图。' : ''),
+          ...(msgImages ? { images: msgImages } : {}),
+        };
+      })
+      .reverse();
+
     const apiHistory = [
-      ...messages
-        .filter((m) => !m.isError && !m.isIncomplete && !m.content.startsWith('⚠️ 出错') && m.content.trim().length > 0)
-        .map((m) => ({ role: m.role, content: m.content })),
-      { role: 'user', content: textToSend },
+      ...mappedHistory,
+      {
+        role: 'user' as const,
+        content: textToSend,
+        ...(imagesToSend.length > 0
+          ? {
+              images: imagesToSend.map((img) => ({
+                id: img.id,
+                name: img.name,
+                mimeType: img.mimeType,
+                dataUrl: img.dataUrl,
+              })),
+            }
+          : {}),
+      },
     ];
 
     abortControllerRef.current = new AbortController();
@@ -1612,12 +1784,19 @@ ${externalLibs}
           setActiveTab('preview');
         }
       } else {
+        const startedHtml = /<html|<!doctype|```html/i.test(cleanAcc);
+        const isValidImageAnalysis =
+          imagesToSend.length > 0 &&
+          cleanAcc.trim().length > 0 &&
+          finishReason !== 'length' &&
+          !startedHtml;
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantMsgId
               ? {
                   ...msg,
-                  isIncomplete: true,
+                  isIncomplete: !isValidImageAnalysis,
+                  isAnalysisReply: isValidImageAnalysis,
                   content: accumulated,
                   reasoning: accumulatedReasoning,
                 }
@@ -1701,6 +1880,8 @@ ${externalLibs}
     setPromptSteps([]);
     setSourceProjectId(null);
     setMessages([]);
+    setPendingImages([]);
+    setImageUploadError('');
     setCurrentHtml('');
     setEditedFilesSnapshot(null);
     setLastUpdated('');
@@ -2387,7 +2568,27 @@ ${externalLibs}
                         : 'px-4 py-2.5 text-xs sm:text-sm'
                     }`}
                   >
-                    {msg.content}
+                    {msg.images && msg.images.length > 0 && (
+                      <div className={`flex flex-wrap gap-2 ${msg.content ? 'mb-2' : ''}`}>
+                        {msg.images.map((img) => (
+                          <button
+                            key={img.id}
+                            type="button"
+                            onClick={() => setLightboxImage({ url: img.dataUrl, name: img.name })}
+                            className="group relative rounded-lg overflow-hidden border border-white/25 bg-black/20 hover:border-white/60 transition focus:outline-none"
+                            title={`点击查看大图：${img.name}`}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={img.dataUrl}
+                              alt={img.name}
+                              className="w-24 h-24 sm:w-28 sm:h-28 object-cover block"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {msg.content || (msg.images && msg.images.length > 0 ? '📷 已发送图片/截图进行分析' : '')}
                   </div>
                 ) : (
                   <div
@@ -2477,8 +2678,8 @@ ${externalLibs}
                                 .slice(0, msgIndex)
                                 .reverse()
                                 .find((m) => m.role === 'user');
-                              if (lastUser?.content) {
-                                handleSendMessage(lastUser.content);
+                              if (lastUser && (lastUser.content || lastUser.images?.length)) {
+                                handleSendMessage(lastUser.content, undefined, { images: lastUser.images });
                               }
                             }}
                             className={`px-3 py-1.5 rounded-lg border text-[11px] font-medium transition ${
@@ -2497,7 +2698,9 @@ ${externalLibs}
                           msg.isStreaming ? 'typing-cursor' : ''
                         }`}
                       >
-                        {getCleanNote(msg.content, Boolean(extractedCode))}
+                        {msg.isAnalysisReply
+                          ? stripThinking(msg.content)
+                          : getCleanNote(msg.content, Boolean(extractedCode))}
                       </div>
                     ) : null}
 
@@ -2547,7 +2750,8 @@ ${externalLibs}
                               const basePrompt = lastUser?.content || '制作一个高品质戳气球小游戏';
                               handleSendMessage(
                                 `${basePrompt}（请保证代码精简紧凑、直接输出完整 <!DOCTYPE html> ... </html>，确保一次性完整运行）`,
-                                basePrompt
+                                basePrompt,
+                                lastUser?.images?.length ? { images: lastUser.images } : undefined
                               );
                             }}
                             className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition shadow-xs"
@@ -2691,14 +2895,111 @@ ${externalLibs}
                   e.preventDefault();
                   handleSendMessage();
                 }}
-                className="relative"
+                onDragOver={(e) => {
+                  if (e.dataTransfer?.types?.includes('Files')) {
+                    e.preventDefault();
+                    if (!isDraggingImage) setIsDraggingImage(true);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                    setIsDraggingImage(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingImage(false);
+                  const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+                  if (droppedFiles.length > 0) {
+                    void addChatImageFiles(droppedFiles);
+                  }
+                }}
+                className={`relative rounded-xl transition ${
+                  isDraggingImage
+                    ? 'ring-2 ring-emerald-500 bg-emerald-500/5'
+                    : ''
+                }`}
               >
+                <input
+                  ref={imageFileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  multiple
+                  onChange={handleImageFileSelect}
+                  className="hidden"
+                />
+
+                {(pendingImages.length > 0 || imageUploadError) && (
+                  <div
+                    className={`mb-2 rounded-xl border p-2 space-y-1.5 ${
+                      isDark
+                        ? 'bg-slate-900/90 border-slate-800'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    {pendingImages.length > 0 && (
+                      <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                        {pendingImages.map((img) => (
+                          <div
+                            key={img.id}
+                            className={`relative shrink-0 w-16 h-16 rounded-lg overflow-hidden border group ${
+                              isDark ? 'border-slate-700 bg-slate-950' : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setLightboxImage({ url: img.dataUrl, name: img.name })}
+                              className="w-full h-full block focus:outline-none"
+                              title={`点击预览：${img.name}`}
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={img.dataUrl}
+                                alt={img.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePendingImage(img.id)}
+                              title="移除图片"
+                              className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-slate-950/80 hover:bg-rose-600 text-white flex items-center justify-center shadow transition"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                        <span
+                          className={`text-[11px] shrink-0 px-1.5 ${
+                            isDark ? 'text-slate-400' : 'text-slate-500'
+                          }`}
+                        >
+                          {pendingImages.length}/{MAX_CHAT_IMAGES}
+                        </span>
+                      </div>
+                    )}
+                    {imageUploadError && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-rose-400 px-1">
+                        <span>{imageUploadError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setImageUploadError('')}
+                          className="text-slate-400 hover:text-slate-200"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <textarea
                   value={input}
                   onChange={(e) => {
                     setSlashDismissed(false);
                     setInput(e.target.value);
                   }}
+                  onPaste={handleInputPaste}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') {
                       setSlashDismissed(true);
@@ -2711,7 +3012,7 @@ ${externalLibs}
                   }}
                   disabled={isGenerating}
                   rows={3}
-                  placeholder="描述你的想法，或输入 / 快捷叠加教师发布的技能包，如：'制作一个翻转卡片配对记忆小游戏'..."
+                  placeholder="描述你的想法，输入 / 叠加技能包，或直接 Ctrl+V 粘贴/上传截图让 AI 分析..."
                   className={`w-full rounded-xl px-3.5 py-2.5 border transition resize-none disabled:opacity-60 focus:outline-none focus:ring-1 ${
                     agentSettings.appearance.uiDensity === 'compact'
                       ? 'text-xs'
@@ -2725,13 +3026,36 @@ ${externalLibs}
                   }`}
                 />
 
-                <div className="flex items-center justify-between mt-2 px-1">
-                  <span className={`text-[11px] hidden sm:inline ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
-                    回车发送 · Shift+回车换行 · 自动沙箱运行
-                  </span>
-                  <span className={`text-[11px] sm:hidden ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>自然语言即时生成</span>
+                <div className="flex items-center justify-between mt-2 px-1 gap-2">
+                  <div className="flex items-center space-x-2 min-w-0">
+                    <button
+                      type="button"
+                      disabled={isGenerating || isProcessingImages || pendingImages.length >= MAX_CHAT_IMAGES}
+                      onClick={() => imageFileInputRef.current?.click()}
+                      title="上传图片或截图（也支持直接在输入框 Ctrl+V 粘贴或拖拽）"
+                      className={`shrink-0 px-2.5 py-1 rounded-lg border text-xs font-medium transition flex items-center space-x-1.5 disabled:opacity-50 ${
+                        pendingImages.length > 0
+                          ? isDark
+                            ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/60'
+                            : 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
+                          : isDark
+                          ? 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isProcessingImages ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ImagePlus className="w-3.5 h-3.5" />
+                      )}
+                      <span>{pendingImages.length > 0 ? `图片 (${pendingImages.length}/${MAX_CHAT_IMAGES})` : '上传图片'}</span>
+                    </button>
+                    <span className={`text-[11px] hidden sm:inline truncate ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                      支持 Ctrl+V 粘贴截图 · 回车发送 · Shift+回车换行
+                    </span>
+                  </div>
 
-                  <div className="flex items-center space-x-2">
+                  <div className="flex items-center space-x-2 shrink-0">
                     {isGenerating ? (
                       <button
                         type="button"
@@ -2744,12 +3068,12 @@ ${externalLibs}
                     ) : (
                       <button
                         type="submit"
-                        disabled={!input.trim()}
+                        disabled={(!input.trim() && pendingImages.length === 0) || isProcessingImages}
                         className={`px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow transition flex items-center space-x-1.5 ${
                           isDark ? 'disabled:bg-slate-800 disabled:text-slate-500' : 'disabled:bg-slate-200 disabled:text-slate-400'
                         }`}
                       >
-                        <span>生成应用</span>
+                        <span>{pendingImages.length > 0 && !input.trim() ? '分析图片' : '生成应用'}</span>
                         <Send className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -3549,6 +3873,35 @@ ${externalLibs}
           user={user}
           onLogout={handleLogout}
         />
+      )}
+
+      {/* Lightbox Image Preview Modal */}
+      {lightboxImage && (
+        <div
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-[70] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-4xl max-h-[90vh] flex flex-col items-center space-y-2"
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              className="self-end p-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-200 border border-slate-700 transition"
+              title="关闭预览"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.name}
+              className="max-w-full max-h-[82vh] rounded-xl border border-slate-700 shadow-2xl object-contain bg-slate-900"
+            />
+            <span className="text-xs text-slate-300">{lightboxImage.name}</span>
+          </div>
+        </div>
       )}
     </div>
   );
