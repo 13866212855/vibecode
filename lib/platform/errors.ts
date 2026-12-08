@@ -64,6 +64,14 @@ export function mapPlatformError(error: unknown): AuthError {
   if (code === 'INVALID_PASSWORD') {
     return new AuthError(400, code, '原密码不正确');
   }
+  if (status === 401) {
+    return new AuthError(401, 'INVALID_CREDENTIALS', '账号或密码错误', {
+      hasSecurityQuestions: details.hasSecurityQuestions === true,
+    });
+  }
+  if (status === 403) {
+    return new AuthError(403, code || 'ROLE_FORBIDDEN', error.message || '当前平台角色无权使用本应用');
+  }
   if (status === 429) {
     return new AuthError(429, 'TOO_MANY_REQUESTS', '登录过于频繁，请稍后再试');
   }

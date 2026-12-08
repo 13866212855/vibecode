@@ -5,7 +5,7 @@ import { getMemberByUsername } from '@/lib/db';
 import { localMemberLogin } from '@/lib/local-login';
 import { platformLogin } from '@/lib/platform/client';
 import { getAuthMode, getStudentDirectLogin, getSuperadminUsername } from '@/lib/platform/config';
-import { AuthError } from '@/lib/platform/errors';
+import { AuthError, mapPlatformError } from '@/lib/platform/errors';
 import { checkRateLimit, loginRateLimitKey } from '@/lib/rate-limit';
 import { getClientIp } from '@/lib/request';
 import { authErrorResponse } from '@/lib/session';
@@ -42,7 +42,12 @@ export async function POST(req: NextRequest) {
       if (directLogin === 'deny' && known?.role === 'student') {
         throw new AuthError(403, 'STUDENT_DIRECT_LOGIN_DENIED', '学生请从个性化学习平台进入本应用');
       }
-      const platform = await platformLogin(username, password, 'vibecode-direct-login');
+      let platform: Awaited<ReturnType<typeof platformLogin>>;
+      try {
+        platform = await platformLogin(username, password, 'vibecode-direct-login');
+      } catch (error) {
+        throw mapPlatformError(error);
+      }
       if (directLogin === 'deny' && platform.user.role === 'student') {
         throw new AuthError(403, 'STUDENT_DIRECT_LOGIN_DENIED', '学生请从个性化学习平台进入本应用');
       }

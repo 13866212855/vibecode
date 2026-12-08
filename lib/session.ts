@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { SESSION_COOKIE, verifySession, type SessionPayload } from '@/lib/jwt';
 import { getClassIdsForMember, getMemberById } from '@/lib/db';
 import { isPlatformMode } from '@/lib/platform/config';
-import { AuthError } from '@/lib/platform/errors';
+import { AuthError, PlatformError, mapPlatformError } from '@/lib/platform/errors';
 
 export async function getSession(req: NextRequest): Promise<SessionPayload | null> {
   const token = req.cookies.get(SESSION_COOKIE)?.value;
@@ -31,9 +31,10 @@ export async function requireSuperadmin(req: NextRequest): Promise<SessionPayloa
 }
 
 export function authErrorResponse(error: unknown): Response {
-  if (!(error instanceof AuthError)) console.error('[auth] unexpected error:', error);
+  const normalized = error instanceof PlatformError ? mapPlatformError(error) : error;
+  if (!(normalized instanceof AuthError)) console.error('[auth] unexpected error:', normalized);
   const authError =
-    error instanceof AuthError ? error : new AuthError(500, 'INTERNAL_ERROR', '服务器处理请求异常');
+    normalized instanceof AuthError ? normalized : new AuthError(500, 'INTERNAL_ERROR', '服务器处理请求异常');
   const body: Record<string, unknown> = {
     success: false,
     code: authError.code,

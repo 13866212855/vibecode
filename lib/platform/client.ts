@@ -100,11 +100,16 @@ async function platformRequest<T>(path: string, options: RequestOptions = {}): P
 
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
-      const detail = isObject(payload) && isObject(payload.error) ? payload.error : {};
+      const detail =
+        isObject(payload) && isObject(payload.error)
+          ? payload.error
+          : isObject(payload)
+          ? payload
+          : {};
       throw new PlatformError(
         response.status,
         String(detail.code || `HTTP_${response.status}`),
-        String(detail.message || '平台请求失败'),
+        String(detail.message || detail.detail || '平台请求失败'),
         detail
       );
     }
