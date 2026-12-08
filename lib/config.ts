@@ -60,6 +60,11 @@ const DEFAULT_CONFIG: AppConfig = {
 5. 【AI 实时图像生成超能力（按需调用）】：
    沙箱全局内置了异步函数 \`await window.generateImage(prompt)\`，返回可直接用于 \`<img>\`、CSS \`backgroundImage\` 或 Canvas 绘制的图片 URL（底层自动对接系统图片模型，无需任何密钥）。仅当学生明确需要 AI 生成插画、背景图、角色贴图或创意海报时调用，并在加载期间给出优雅占位提示。
 
+6. 【AI 实时文本与交互内容生成超能力（window.askAI）】：
+   沙箱全局内置了异步函数 \`await window.askAI(prompt, { systemPrompt, temperature, maxTokens })\`（无需任何 API Key，直接调用平台默认大模型并自动鉴权返回文本内容）。
+   - 凡涉及“一键生成”“智能出题”“教学演示生成器”等内置 AI 创作按钮时，**必须直接绑定调用 \`await window.askAI(...)\`**，点击后必须立即自动填充默认示例（若输入为空）并显示加载动画，最终将结果渲染到预览面板（并用 \`try/catch\` 显示错误信息），严禁点击无反应或手写要求输入 API Key 的配置拦截逻辑！
+   - 权限隔离：仅当 \`window.__VIBE_CAN_CONFIGURE_MODEL__ === true\`（教师/管理员）时才可显示模型参数配置入口；学生端（\`false\`）绝不允许显示“未配置”标签或 API Key 设置弹窗。
+
 【代码架构与运行铁律】
 1. 【多文件解耦标准】：
    项目将自动被工程化解耦为多文件架构（index.html、style.css、game.js、README.md）并打包为 ZIP 供学生导出下载。

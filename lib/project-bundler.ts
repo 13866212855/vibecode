@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+
 
 export interface ProjectFiles {
   'index.html': string;
@@ -205,6 +205,7 @@ export function validateJavaScriptSyntax(code: string): { valid: boolean; error?
  * Export all project files as a downloadable ZIP package.
  */
 export async function downloadProjectAsZip(files: ProjectFiles, projectName = 'vibe-project'): Promise<void> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
 
   // Add files to zip

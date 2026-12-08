@@ -19,9 +19,24 @@ export default function AppError({
     if (!isChunkError) return;
     try {
       const key = `vibe_chunk_reload_${window.location.pathname}`;
-      const last = Number(sessionStorage.getItem(key) || '0');
-      if (Date.now() - last > 15000) {
-        sessionStorage.setItem(key, String(Date.now()));
+      const raw = sessionStorage.getItem(key);
+      let state = { count: 0, ts: 0 };
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            state = { count: Number(parsed.count) || 0, ts: Number(parsed.ts) || 0 };
+          }
+        } catch {
+          state = { count: 0, ts: Number(raw) || 0 };
+        }
+      }
+      const now = Date.now();
+      if (now - state.ts > 30000) {
+        state = { count: 0, ts: now };
+      }
+      if (state.count < 2 && now - state.ts > 2500) {
+        sessionStorage.setItem(key, JSON.stringify({ count: state.count + 1, ts: now }));
         window.location.reload();
       }
     } catch {

@@ -526,6 +526,12 @@ export default function AgentSettingsModal({
                   settings.promptMode.autoFixHints,
                   (v) => updatePromptMode('autoFixHints', v)
                 )}
+                {renderToggleRow(
+                  '自动修改错误（循环自愈至零报错）',
+                  '启用后，只要本项目在加载或交互使用过程中出现异常报错，将自动触发 AI 修复并重新运行，循环执行直到不再报错才停下来。',
+                  settings.promptMode.autoFixLoop,
+                  (v) => updatePromptMode('autoFixLoop', v)
+                )}
               </div>
             )}
 

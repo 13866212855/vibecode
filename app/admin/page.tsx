@@ -35,10 +35,12 @@ import {
   CheckCheck,
   FileArchive,
 } from 'lucide-react';
-import AdminProjectsTab from '@/components/AdminProjectsTab';
-import AdminSkillManager from '@/components/AdminSkillManager';
-import PlatformAdminPanel from '@/components/PlatformAdminPanel';
+import dynamic from 'next/dynamic';
 import { useSession } from '@/components/session-provider';
+
+const AdminProjectsTab = dynamic(() => import('@/components/AdminProjectsTab'), { ssr: false });
+const AdminSkillManager = dynamic(() => import('@/components/AdminSkillManager'), { ssr: false });
+const PlatformAdminPanel = dynamic(() => import('@/components/PlatformAdminPanel'), { ssr: false });
 
 interface ModelCandidate {
   name: string;

@@ -120,6 +120,7 @@ export async function POST(req: NextRequest) {
             previousAssistantMsg: lastAssistant ? String(lastAssistant.content) : undefined,
             agentPreferences: effectivePrefs,
             activeSkills,
+            userRole: session.role,
           });
         }
         llmMessages.push({ role: msg.role, content });

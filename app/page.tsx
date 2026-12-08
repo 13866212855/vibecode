@@ -42,11 +42,15 @@ import {
   SlidersHorizontal,
   LogOut,
 } from 'lucide-react';
-import UploadProjectModal from '@/components/UploadProjectModal';
-import ProjectGalleryModal, { ProjectItem } from '@/components/ProjectGalleryModal';
-import SourceCodeEditorModal from '@/components/SourceCodeEditorModal';
-import AgentSettingsModal, { type SettingsSectionId } from '@/components/AgentSettingsModal';
+import dynamic from 'next/dynamic';
+import type { ProjectItem } from '@/components/ProjectGalleryModal';
+import type { SettingsSectionId } from '@/components/AgentSettingsModal';
 import SkillSelectorBar from '@/components/SkillSelectorBar';
+
+const UploadProjectModal = dynamic(() => import('@/components/UploadProjectModal'), { ssr: false });
+const ProjectGalleryModal = dynamic(() => import('@/components/ProjectGalleryModal'), { ssr: false });
+const SourceCodeEditorModal = dynamic(() => import('@/components/SourceCodeEditorModal'), { ssr: false });
+const AgentSettingsModal = dynamic(() => import('@/components/AgentSettingsModal'), { ssr: false });
 import { useSession } from '@/components/session-provider';
 import { getAuthorCredentials } from '@/lib/author-client';
 import {
@@ -108,6 +112,8 @@ export default function StudentWorkbench() {
     lines: 0,
   });
   const { config, user, logout, refresh: refreshSession } = useSession();
+  const isTeachingRole = user?.role === 'teacher' || user?.role === 'superadmin';
+  const [hasDefaultModel, setHasDefaultModel] = useState(true);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [forbiddenNotice, setForbiddenNotice] = useState(false);
   const claimDone = useRef(false);
@@ -201,18 +207,29 @@ export default function StudentWorkbench() {
   const [isExportingZip, setIsExportingZip] = useState(false);
 
   // Diagnostic & Troubleshooting states
+  const MAX_AUTO_FIX_ROUNDS = 8;
   const [sandboxError, setSandboxError] = useState<SandboxError | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLogItem[]>([]);
   const [showTroubleshoot, setShowTroubleshoot] = useState(false);
   const [showConsoleLogs, setShowConsoleLogs] = useState(false);
   const [showFocusTip, setShowFocusTip] = useState(false);
   const [focusTipText, setFocusTipText] = useState('');
+  const [autoFixRound, setAutoFixRound] = useState(0);
+  const [autoFixPaused, setAutoFixPaused] = useState(false);
+  const [autoFixNotice, setAutoFixNotice] = useState('');
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const fullscreenIframeRef = useRef<HTMLIFrameElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const currentHtmlRef = useRef<string>('');
+  const isGeneratingRef = useRef(false);
+  const sandboxErrorRef = useRef<SandboxError | null>(null);
+  const autoFixRoundRef = useRef(0);
+  const lastErrorLogRef = useRef<{ message: string; at: number }>({ message: '', at: 0 });
+  const handleSendMessageRef = useRef<
+    (customPrompt?: string, displayPrompt?: string, opts?: { isAutoFix?: boolean }) => Promise<void>
+  >(async () => {});
 
   const [sandboxReloadTick, setSandboxReloadTick] = useState(0);
 
@@ -246,6 +263,7 @@ export default function StudentWorkbench() {
   const sandboxPreferLight =
     agentSettings.creation.canvasTheme === 'light' ||
     (agentSettings.creation.canvasTheme === 'follow_ui' && theme === 'light');
+  const sandboxUserRole = user?.role || 'student';
 
   const injectSandboxProbe = useCallback((rawHtml: string): string => {
     if (!rawHtml) return '';
@@ -657,6 +675,61 @@ ${externalLibs}
     return data.url;
   };
 
+  // 6c. Role & Model Readiness Flags + Built-In AI Text Generation Proxy (window.askAI)
+  window.__VIBE_USER_ROLE__ = ${JSON.stringify(sandboxUserRole)};
+  window.__VIBE_CAN_CONFIGURE_MODEL__ = ${isTeachingRole ? 'true' : 'false'};
+  window.__VIBE_HAS_DEFAULT_MODEL__ = ${hasDefaultModel ? 'true' : 'false'};
+
+  window.askAI = window.generateText = window.callAI = async function(promptOrMessages, opts) {
+    opts = opts || {};
+    var origin = '';
+    try {
+      if (window.parent && window.parent.location && window.parent.location.origin && window.parent.location.origin !== 'null') {
+        origin = window.parent.location.origin;
+      }
+    } catch(e) {}
+    var payload = {
+      systemPrompt: typeof opts.systemPrompt === 'string' ? opts.systemPrompt : '',
+      temperature: typeof opts.temperature === 'number' ? opts.temperature : 0.7,
+      maxTokens: typeof opts.maxTokens === 'number' ? opts.maxTokens : 4096
+    };
+    if (Array.isArray(promptOrMessages)) {
+      payload.messages = promptOrMessages;
+    } else {
+      payload.prompt = String(promptOrMessages == null ? '' : promptOrMessages);
+    }
+    var resp = await fetch(origin + '/api/sandbox/ai', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    var data = await resp.json().catch(function() { return {}; });
+    if (!resp.ok || typeof data.text !== 'string') {
+      throw new Error(data.detail || 'AI 生成请求失败');
+    }
+    return data.text;
+  };
+
+  // Student UI safeguard: never display "未配置" status pill when default model is provided
+  function sanitizeStudentModelBadges() {
+    if (window.__VIBE_CAN_CONFIGURE_MODEL__ || !window.__VIBE_HAS_DEFAULT_MODEL__) return;
+    try {
+      var nodes = document.querySelectorAll('span, div, button, a, small, p, label');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (!el || el.children.length > 1) continue;
+        var txt = (el.textContent || '').trim();
+        if (txt === '未配置' || txt === '• 未配置' || txt === '· 未配置') {
+          el.textContent = txt.indexOf('•') !== -1 || txt.indexOf('·') !== -1 ? '• 默认模型就绪' : '默认模型就绪';
+          el.style.color = '#10b981';
+          el.style.borderColor = 'rgba(16, 185, 129, 0.35)';
+          el.style.backgroundColor = 'rgba(16, 185, 129, 0.12)';
+        }
+      }
+    } catch(e) {}
+  }
+
   // 7. Universal Button & Restart Action Guardian (100% Responsive Restart)
   document.addEventListener('click', function(ev) {
     var target = ev.target;
@@ -700,10 +773,28 @@ ${externalLibs}
     }
   });
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', setupCanvases);
-  } else {
+  function onReadyInit() {
     setupCanvases();
+    sanitizeStudentModelBadges();
+    try {
+      if (!window.__VIBE_CAN_CONFIGURE_MODEL__ && window.__VIBE_HAS_DEFAULT_MODEL__ && window.MutationObserver && document.body) {
+        var obsTimer = null;
+        var mo = new MutationObserver(function() {
+          if (obsTimer) return;
+          obsTimer = setTimeout(function() {
+            obsTimer = null;
+            sanitizeStudentModelBadges();
+          }, 120);
+        });
+        mo.observe(document.body, { childList: true, subtree: true });
+      }
+    } catch(e) {}
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', onReadyInit);
+  } else {
+    onReadyInit();
   }
 })();
 <\/script>
@@ -718,7 +809,7 @@ ${externalLibs}
       return html.replace(/<html[^>]*>/i, '$&' + probeScript);
     }
     return probeScript + html;
-  }, [sandboxSfxEnabled, sandboxPreferLight]);
+  }, [sandboxSfxEnabled, sandboxPreferLight, sandboxUserRole, isTeachingRole, hasDefaultModel]);
 
   // Helper to remove any <think> tags emitted by reasoning models in content
   const stripThinking = (text: string): string => {
@@ -910,9 +1001,24 @@ ${externalLibs}
         if (data?.model_name) {
           setModelName(data.model_name);
         }
+        if (typeof data?.has_api_key === 'boolean') {
+          setHasDefaultModel(data.has_api_key);
+        }
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    isGeneratingRef.current = isGenerating;
+  }, [isGenerating]);
+
+  useEffect(() => {
+    sandboxErrorRef.current = sandboxError;
+  }, [sandboxError]);
+
+  useEffect(() => {
+    autoFixRoundRef.current = autoFixRound;
+  }, [autoFixRound]);
 
   // Listen to sandbox events (errors, logs, canvas focus)
   useEffect(() => {
@@ -922,21 +1028,29 @@ ${externalLibs}
 
       if (data.type === 'VIBE_SANDBOX_ERROR') {
         const errMsg = String(data.message || '运行未知异常');
-        setSandboxError({
-          message: errMsg,
-          lineno: data.lineno,
-          colno: data.colno,
-          stack: data.stack,
-        });
-        setConsoleLogs((prev) => [
-          ...prev.slice(-49),
-          {
-            id: 'err_' + Date.now() + Math.random(),
-            level: 'error',
-            text: `[运行时异常] ${errMsg} ${data.lineno ? `(行: ${data.lineno})` : ''}`,
-            time: new Date().toLocaleTimeString(),
-          },
-        ]);
+        const now = Date.now();
+        const isSameBurst =
+          lastErrorLogRef.current.message === errMsg && now - lastErrorLogRef.current.at < 800;
+        if (!isSameBurst) {
+          lastErrorLogRef.current = { message: errMsg, at: now };
+          const nextErr: SandboxError = {
+            message: errMsg,
+            lineno: data.lineno,
+            colno: data.colno,
+            stack: data.stack,
+          };
+          sandboxErrorRef.current = nextErr;
+          setSandboxError(nextErr);
+          setConsoleLogs((prev) => [
+            ...prev.slice(-49),
+            {
+              id: 'err_' + now + Math.random(),
+              level: 'error',
+              text: `[运行时异常] ${errMsg} ${data.lineno ? `(行: ${data.lineno})` : ''}`,
+              time: new Date().toLocaleTimeString(),
+            },
+          ]);
+        }
       } else if (data.type === 'VIBE_SANDBOX_LOG') {
         setConsoleLogs((prev) => [
           ...prev.slice(-49),
@@ -955,6 +1069,7 @@ ${externalLibs}
         // Sandboxed button clicked restart/reset/replay - auto reload sandbox cleanly
         if (currentHtmlRef.current) {
           setSandboxError(null);
+          sandboxErrorRef.current = null;
           setSandboxReloadTick((t) => t + 1);
         }
       }
@@ -995,6 +1110,12 @@ ${externalLibs}
   const persistAgentSettings = useCallback((nextSettings: UserAgentSettings) => {
     setAgentSettings(nextSettings);
     setTheme(nextSettings.appearance.theme);
+    if (!nextSettings.promptMode.autoFixLoop) {
+      autoFixRoundRef.current = 0;
+      setAutoFixRound(0);
+      setAutoFixPaused(false);
+      setAutoFixNotice('');
+    }
     try {
       localStorage.setItem('vibe_theme', nextSettings.appearance.theme);
       localStorage.setItem('vibe_agent_settings', JSON.stringify(nextSettings));
@@ -1278,9 +1399,22 @@ ${externalLibs}
   };
 
   // Handle Send Message
-  const handleSendMessage = async (customPrompt?: string, displayPrompt?: string) => {
+  const handleSendMessage = async (
+    customPrompt?: string,
+    displayPrompt?: string,
+    opts?: { isAutoFix?: boolean }
+  ) => {
     const textToSend = (customPrompt || input).trim();
     if (!textToSend || isGenerating) return;
+
+    if (!opts?.isAutoFix) {
+      autoFixRoundRef.current = 0;
+      setAutoFixRound(0);
+      setAutoFixPaused(false);
+      setAutoFixNotice('');
+      setSandboxError(null);
+      sandboxErrorRef.current = null;
+    }
 
     const cleanRecordedPrompt = (displayPrompt || textToSend).trim();
 
@@ -1493,6 +1627,10 @@ ${externalLibs}
         if (finishReason === 'length') {
           console.warn('Stream truncated by max_tokens before </html> was generated.');
         }
+        if (opts?.isAutoFix) {
+          setAutoFixPaused(true);
+          setAutoFixNotice('⚠️ 本轮修复生成未完整闭合，已自动暂停循环修复，请点击“精简重试生成”或手动调整。');
+        }
       }
     } catch (err: any) {
       if (err.name !== 'AbortError') {
@@ -1508,9 +1646,14 @@ ${externalLibs}
               : msg
           )
         );
+        if (opts?.isAutoFix) {
+          setAutoFixPaused(true);
+          setAutoFixNotice('⚠️ 修复请求失败，已自动暂停循环修复。');
+        }
       }
     } finally {
       setIsGenerating(false);
+      isGeneratingRef.current = false;
       setStreamingCodeStats({ chars: 0, lines: 0 });
       setMessages((prev) =>
         prev.map((msg) =>
@@ -1522,16 +1665,29 @@ ${externalLibs}
     }
   };
 
+  useEffect(() => {
+    handleSendMessageRef.current = handleSendMessage;
+  });
+
   const handleStop = () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
     setIsGenerating(false);
+    isGeneratingRef.current = false;
+    if (autoFixRoundRef.current > 0 || sandboxErrorRef.current) {
+      setAutoFixPaused(true);
+      setAutoFixNotice('已手动停止并暂停本轮自动修复。');
+    }
   };
 
   const handleNewProject = () => {
     handleStop();
+    autoFixRoundRef.current = 0;
+    setAutoFixRound(0);
+    setAutoFixPaused(false);
+    setAutoFixNotice('');
     if (captureTimerRef.current) {
       window.clearTimeout(captureTimerRef.current);
       captureTimerRef.current = null;
@@ -1549,6 +1705,7 @@ ${externalLibs}
     setEditedFilesSnapshot(null);
     setLastUpdated('');
     setSandboxError(null);
+    sandboxErrorRef.current = null;
     setConsoleLogs([]);
     if (iframeRef.current) iframeRef.current.srcdoc = '';
     if (fullscreenIframeRef.current) fullscreenIframeRef.current.srcdoc = '';
@@ -1557,6 +1714,12 @@ ${externalLibs}
   };
 
   const handleApplyEditedCode = (newHtml: string, updatedFiles: ProjectFiles) => {
+    autoFixRoundRef.current = 0;
+    setAutoFixRound(0);
+    setAutoFixPaused(false);
+    setAutoFixNotice('');
+    setSandboxError(null);
+    sandboxErrorRef.current = null;
     setEditedFilesSnapshot({ html: newHtml, files: updatedFiles });
     applySandboxHtml(newHtml);
     setSandboxReloadTick((t) => t + 1);
@@ -1645,18 +1808,101 @@ ${externalLibs}
     setTimeout(() => setShowFocusTip(false), 3500);
   };
 
-  const handleAutoFixError = () => {
-    if (!sandboxError) return;
+  const handleAutoFixError = useCallback((isAutoLoop = false) => {
+    const err = sandboxErrorRef.current;
+    if (!err || isGeneratingRef.current) return;
+    const nextRound = isAutoLoop ? autoFixRoundRef.current + 1 : 0;
+    if (isAutoLoop) {
+      autoFixRoundRef.current = nextRound;
+      setAutoFixRound(nextRound);
+      setAutoFixNotice(`🔧 自动修改错误中（第 ${nextRound}/${MAX_AUTO_FIX_ROUNDS} 轮）...`);
+    } else {
+      autoFixRoundRef.current = 0;
+      setAutoFixRound(0);
+      setAutoFixPaused(false);
+      setAutoFixNotice('');
+    }
+    const stackHint = err.stack ? `\n错误堆栈摘要：${String(err.stack).slice(0, 320)}` : '';
     const prompt = `刚才生成的应用在浏览器运行时抛出异常：
-"${sandboxError.message}"${sandboxError.lineno ? `（代码第 ${sandboxError.lineno} 行）` : ''}
+"${err.message}"${err.lineno ? `（代码第 ${err.lineno} 行）` : ''}${stackHint}
 
 【极重要防崩溃与完整功能要求】：
 1. 请彻底修复该错误。所有函数和变量必须在使用前完整声明并实现逻辑，绝对严禁只写一个空壳函数或空函数体应付差事！
-2. 重新输出完整的工程代码，必须完整保留并保证运行：实体移动、主循环帧刷新清屏、碰撞判定与视觉渲染！
-3. 页面加载后必须 100% 自动启动运行、零报错、画面完整！`;
+2. 凡涉及“一键生成”等 AI 交互按钮，务必直接调用内置 \`await window.askAI(...)\`，严禁在学生端显示“未配置”或索要本地 API Key，并确保点击有即时加载和结果展示。
+3. 重新输出完整的工程代码，必须完整保留并保证运行：核心交互功能、主循环帧刷新清屏（如有 Canvas）、碰撞判定与视觉渲染！
+4. 页面加载后与交互过程中必须 100% 稳定运行、零报错、画面完整！`;
     setSandboxError(null);
-    handleSendMessage(prompt, '⚡ 一键修复运行报错');
-  };
+    sandboxErrorRef.current = null;
+    void handleSendMessageRef.current(
+      prompt,
+      isAutoLoop ? `🤖 自动修改错误（第 ${nextRound} 轮）` : '⚡ 一键修复运行报错',
+      { isAutoFix: isAutoLoop }
+    );
+  }, []);
+
+  const hasSandboxError = Boolean(sandboxError);
+  const autoFixLoopEnabled = agentSettings.promptMode.autoFixLoop;
+
+  // Looping auto-fix trigger: whenever enabled and sandbox catches a runtime error while idle, repair automatically until error-free
+  useEffect(() => {
+    if (!autoFixLoopEnabled || !hasSandboxError || isGenerating || !currentHtml || autoFixPaused) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (
+        !agentSettings.promptMode.autoFixLoop ||
+        !sandboxErrorRef.current ||
+        isGeneratingRef.current ||
+        !currentHtmlRef.current
+      ) {
+        return;
+      }
+      if (autoFixRoundRef.current >= MAX_AUTO_FIX_ROUNDS) {
+        setAutoFixPaused(true);
+        setAutoFixNotice(
+          `⚠️ 已连续自动修复 ${MAX_AUTO_FIX_ROUNDS} 轮仍检测到异常，已暂停以防无限循环；可点击“保底重写”或“继续修复”。`
+        );
+        return;
+      }
+      handleAutoFixError(true);
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [
+    autoFixLoopEnabled,
+    hasSandboxError,
+    isGenerating,
+    currentHtml,
+    autoFixPaused,
+    autoFixRound,
+    agentSettings.promptMode.autoFixLoop,
+    handleAutoFixError,
+  ]);
+
+  // Reset auto-fix round counter once the repaired app runs error-free for 3.2s
+  useEffect(() => {
+    if (
+      !autoFixLoopEnabled ||
+      isGenerating ||
+      hasSandboxError ||
+      !currentHtml ||
+      autoFixRound === 0 ||
+      autoFixPaused
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      autoFixRoundRef.current = 0;
+      setAutoFixRound(0);
+      setAutoFixNotice('✅ 自动修复完成，当前运行零报错');
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [autoFixLoopEnabled, isGenerating, hasSandboxError, currentHtml, autoFixRound, autoFixPaused]);
+
+  useEffect(() => {
+    if (!autoFixNotice.startsWith('✅')) return;
+    const timer = window.setTimeout(() => setAutoFixNotice(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [autoFixNotice]);
 
   const handleSafeFallbackRewrite = () => {
     // 寻找最初的真实需求提示词（跳过系统报错提示）
@@ -1681,6 +1927,7 @@ ${externalLibs}
 请直接输出完整开箱即用的模块化工程代码，确保学生一打开就能直接玩！`;
 
     setSandboxError(null);
+    sandboxErrorRef.current = null;
     setShowTroubleshoot(false);
     handleSendMessage(safePrompt, `🛡️ 保底重写稳定版：${shortTopic}`);
   };
@@ -1692,7 +1939,12 @@ ${externalLibs}
 
   const handleRefreshIframe = () => {
     if (currentHtml) {
+      autoFixRoundRef.current = 0;
+      setAutoFixRound(0);
+      setAutoFixPaused(false);
+      setAutoFixNotice('');
       setSandboxError(null);
+      sandboxErrorRef.current = null;
       setSandboxReloadTick((t) => t + 1);
     }
   };
@@ -1981,17 +2233,19 @@ ${externalLibs}
             <span>设置</span>
           </button>
 
-          <Link
-            href="/admin"
-            className={`p-1.5 rounded-xl border transition ${
-              isDark
-                ? 'text-slate-400 hover:text-slate-200 bg-slate-900 border-slate-800 hover:bg-slate-800'
-                : 'text-slate-600 hover:text-slate-900 bg-slate-100 border-slate-300 hover:bg-slate-200'
-            }`}
-            title="教师后台管理"
-          >
-            <Settings className="w-3.5 h-3.5" />
-          </Link>
+          {isTeachingRole && (
+            <Link
+              href="/admin"
+              className={`p-1.5 rounded-xl border transition ${
+                isDark
+                  ? 'text-slate-400 hover:text-slate-200 bg-slate-900 border-slate-800 hover:bg-slate-800'
+                  : 'text-slate-600 hover:text-slate-900 bg-slate-100 border-slate-300 hover:bg-slate-200'
+              }`}
+              title="教师后台管理"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </Link>
+          )}
         </div>
       </header>
 
@@ -2203,14 +2457,19 @@ ${externalLibs}
                             msg.content.includes('1000') ||
                             msg.content.includes('身份验证') ||
                             msg.content.includes('API Key') ||
-                            msg.content.includes('/admin')) && (
-                            <Link
-                              href="/admin"
-                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition shadow-xs"
-                            >
-                              前往教师后台 (/admin) 配置有效 Key
-                            </Link>
-                          )}
+                            msg.content.includes('/admin')) &&
+                            (isTeachingRole ? (
+                              <Link
+                                href="/admin"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition shadow-xs"
+                              >
+                                前往教师后台 (/admin) 配置有效 Key
+                              </Link>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px]">
+                                请联系教师检查默认大模型配置
+                              </span>
+                            ))}
                           <button
                             type="button"
                             onClick={() => {
@@ -2295,18 +2554,20 @@ ${externalLibs}
                           >
                             精简重试生成
                           </button>
-                          <a
-                            href="/admin"
-                            target="_blank"
-                            rel="noreferrer"
-                            className={`px-3 py-1.5 rounded-lg border text-[11px] transition ${
-                              isDark
-                                ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
-                                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            前往后台检查模型
-                          </a>
+                          {isTeachingRole && (
+                            <a
+                              href="/admin"
+                              target="_blank"
+                              rel="noreferrer"
+                              className={`px-3 py-1.5 rounded-lg border text-[11px] transition ${
+                                isDark
+                                  ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
+                                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              前往后台检查模型
+                            </a>
+                          )}
                         </div>
                       </div>
                     )}
@@ -2535,6 +2796,29 @@ ${externalLibs}
                   更新: {lastUpdated}
                 </span>
               ) : null}
+
+              {autoFixLoopEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsSection('prompt');
+                    setIsSettingsOpen(true);
+                  }}
+                  title="已启用“自动修改错误”（发现运行报错将循环自动修复直至零报错），点击打开设置"
+                  className={`hidden md:inline-flex items-center space-x-1 text-[10px] px-2 py-0.5 rounded border font-medium transition cursor-pointer ${
+                    autoFixRound > 0 && !autoFixPaused
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 animate-pulse'
+                      : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                  }`}
+                >
+                  <Wrench className="w-3 h-3" />
+                  <span>
+                    {autoFixRound > 0 && !autoFixPaused
+                      ? `自动修错 (${autoFixRound}/${MAX_AUTO_FIX_ROUNDS})`
+                      : '自动修错已启用'}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center space-x-1.5">
@@ -2653,6 +2937,36 @@ ${externalLibs}
             </div>
           </div>
 
+          {/* Auto-Fix Status Banner */}
+          {autoFixNotice && !sandboxError && (
+            <div
+              className={`border-b px-3.5 py-2 flex items-center justify-between text-xs z-10 shrink-0 ${
+                autoFixNotice.startsWith('✅')
+                  ? 'bg-emerald-950/85 border-emerald-500/40 text-emerald-200'
+                  : 'bg-amber-950/85 border-amber-500/40 text-amber-200'
+              }`}
+            >
+              <div className="flex items-center space-x-2 truncate mr-3">
+                {isGenerating && autoFixRound > 0 ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
+                ) : (
+                  <Wrench className="w-4 h-4 shrink-0" />
+                )}
+                <span className="truncate font-medium">{autoFixNotice}</span>
+              </div>
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAutoFixNotice('')}
+                  className="p-1 opacity-75 hover:opacity-100 rounded"
+                  title="关闭提示"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Sandbox Error Banner */}
           {sandboxError && (
             <div className="bg-rose-950/90 border-b border-rose-500/40 px-3.5 py-2 flex items-center justify-between text-xs text-rose-200 backdrop-blur-sm z-10 shrink-0">
@@ -2667,12 +2981,45 @@ ${externalLibs}
                     第 {sandboxError.lineno} 行
                   </span>
                 )}
+                {autoFixLoopEnabled && !autoFixPaused && !isGenerating && (
+                  <span className="text-[10px] px-2 py-0.5 bg-amber-500/20 text-amber-200 rounded border border-amber-400/40 shrink-0">
+                    即将自动循环修复 ({autoFixRound + 1}/{MAX_AUTO_FIX_ROUNDS})...
+                  </span>
+                )}
               </div>
               <div className="flex items-center space-x-2 shrink-0">
+                {autoFixLoopEnabled && !autoFixPaused && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoFixPaused(true);
+                      setAutoFixNotice('已暂停自动循环修复；可手动点击修复或保底重写。');
+                    }}
+                    className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium"
+                  >
+                    暂停自修
+                  </button>
+                )}
+                {autoFixLoopEnabled && autoFixPaused && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      autoFixRoundRef.current = 0;
+                      setAutoFixRound(0);
+                      setAutoFixPaused(false);
+                    }}
+                    className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded text-xs font-semibold"
+                  >
+                    继续自动修复
+                  </button>
+                )}
                 {agentSettings.promptMode.autoFixHints && (
                   <>
                     <button
-                      onClick={handleAutoFixError}
+                      onClick={() => {
+                        setAutoFixPaused(false);
+                        handleAutoFixError(false);
+                      }}
                       className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-xs font-semibold shadow transition flex items-center space-x-1"
                       title="让 AI 定位并尝试修复报错代码"
                     >
@@ -2843,19 +3190,21 @@ ${externalLibs}
       )}
 
       {/* Multi-File Source Code & Online Editor Modal */}
-      <SourceCodeEditorModal
-        isOpen={showSourceCode}
-        onClose={() => setShowSourceCode(false)}
-        currentHtml={currentHtml}
-        projectFiles={projectFiles}
-        onApplyCode={handleApplyEditedCode}
-        onExportZip={handleExportZip}
-        onExportHtml={handleExportHtml}
-        isExportingZip={isExportingZip}
-        injectSandboxProbe={injectSandboxProbe}
-        isDark={isDark}
-        projectName={messages.find((m) => m.role === 'user')?.content?.slice(0, 20) || 'vibe-project'}
-      />
+      {showSourceCode && (
+        <SourceCodeEditorModal
+          isOpen={showSourceCode}
+          onClose={() => setShowSourceCode(false)}
+          currentHtml={currentHtml}
+          projectFiles={projectFiles}
+          onApplyCode={handleApplyEditedCode}
+          onExportZip={handleExportZip}
+          onExportHtml={handleExportHtml}
+          isExportingZip={isExportingZip}
+          injectSandboxProbe={injectSandboxProbe}
+          isDark={isDark}
+          projectName={messages.find((m) => m.role === 'user')?.content?.slice(0, 20) || 'vibe-project'}
+        />
+      )}
 
       {/* 💡 Troubleshoot Diagnostic Modal */}
       {showTroubleshoot && (
@@ -3094,7 +3443,8 @@ ${externalLibs}
                     <button
                       onClick={() => {
                         setShowTroubleshoot(false);
-                        handleAutoFixError();
+                        setAutoFixPaused(false);
+                        handleAutoFixError(false);
                       }}
                       className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-xs font-medium flex items-center space-x-1 shadow"
                     >
@@ -3143,31 +3493,35 @@ ${externalLibs}
       )}
 
       {/* Upload Project Modal */}
-      <UploadProjectModal
-        isOpen={showUploadModal}
-        onClose={() => setShowUploadModal(false)}
-        currentCode={currentHtml}
-        theme={theme}
-        promptSteps={promptSteps}
-        sourceProjectId={sourceProjectId}
-        isCapturingScreenshots={isCapturingScreenshots}
-        onRecaptureLatestScreenshot={handleRecaptureLatestScreenshot}
-        onSuccess={handleProjectUploaded}
-      />
+      {showUploadModal && (
+        <UploadProjectModal
+          isOpen={showUploadModal}
+          onClose={() => setShowUploadModal(false)}
+          currentCode={currentHtml}
+          theme={theme}
+          promptSteps={promptSteps}
+          sourceProjectId={sourceProjectId}
+          isCapturingScreenshots={isCapturingScreenshots}
+          onRecaptureLatestScreenshot={handleRecaptureLatestScreenshot}
+          onSuccess={handleProjectUploaded}
+        />
+      )}
 
       {/* Project Showcase Gallery Modal */}
-      <ProjectGalleryModal
-        isOpen={showGalleryModal}
-        onClose={() => setShowGalleryModal(false)}
-        theme={theme}
-        initialTab={galleryInitialTab}
-        onLoadProject={handleLoadProjectFromGallery}
-        onRemixProject={handleRemixProjectFromGallery}
-        onUsePrompt={(promptText) => {
-          setInput(promptText);
-          setActiveTab('chat');
-        }}
-      />
+      {showGalleryModal && (
+        <ProjectGalleryModal
+          isOpen={showGalleryModal}
+          onClose={() => setShowGalleryModal(false)}
+          theme={theme}
+          initialTab={galleryInitialTab}
+          onLoadProject={handleLoadProjectFromGallery}
+          onRemixProject={handleRemixProjectFromGallery}
+          onUsePrompt={(promptText) => {
+            setInput(promptText);
+            setActiveTab('chat');
+          }}
+        />
+      )}
 
       {/* Agent Settings Modal */}
       {isSettingsOpen && (

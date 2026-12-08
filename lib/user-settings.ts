@@ -24,6 +24,7 @@ export interface UserAgentSettings {
     enhanceStrength: EnhanceStrengthPref;
     mentorTone: MentorTonePref;
     autoFixHints: boolean;
+    autoFixLoop: boolean;
   };
   skills: {
     defaultSkillIds: string[];
@@ -52,6 +53,7 @@ export const DEFAULT_USER_AGENT_SETTINGS: UserAgentSettings = {
     enhanceStrength: 'standard',
     mentorTone: 'concise',
     autoFixHints: true,
+    autoFixLoop: false,
   },
   skills: {
     defaultSkillIds: [],
@@ -139,6 +141,10 @@ export function sanitizeUserAgentSettings(
         typeof promptMode.autoFixHints === 'boolean'
           ? promptMode.autoFixHints
           : fallback.promptMode.autoFixHints,
+      autoFixLoop:
+        typeof promptMode.autoFixLoop === 'boolean'
+          ? promptMode.autoFixLoop
+          : fallback.promptMode.autoFixLoop,
     },
     skills: {
       defaultSkillIds:

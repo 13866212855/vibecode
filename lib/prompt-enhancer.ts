@@ -15,11 +15,24 @@ interface EnhanceOptions {
   previousAssistantMsg?: string;
   agentPreferences?: UserAgentSettings;
   activeSkills?: AgentSkillDetail[];
+  userRole?: 'student' | 'teacher' | 'superadmin';
 }
 
 function buildAgentContextBlock(options: EnhanceOptions): string {
   const sections: string[] = [];
   const prefs = options.agentPreferences;
+  const isTeachingRole = options.userRole === 'teacher' || options.userRole === 'superadmin';
+
+  sections.push(
+    `【沙箱内置 AI 生成超能力与角色权限铁律】：
+- 沙箱已内置免密钥文本生成函数 \`await window.askAI(prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.generateText\`，直接返回字符串，底层自动调用平台默认大模型）。
+- 凡包含“一键生成”“生成”“AI创作”等按钮的功能，必须可靠绑定点击事件并直接调用 \`await window.askAI(...)\`：点击后须立即自动兜底空输入（或提示）并展示明显加载中状态，将结果渲染到预览/输出面板，并用 try/catch 清晰展示异常，绝对严禁点击无反应、静默 return 或弹窗索要 API Key！
+- 权限隔离铁律：当前沙箱环境变量 \`window.__VIBE_CAN_CONFIGURE_MODEL__\` 为 \`${isTeachingRole ? 'true' : 'false'}\`。${
+      isTeachingRole
+        ? '仅教师/管理员可见默认模型参数调节入口；绝不可在未配置本地 Key 时显示“未配置”，默认可直接通过 window.askAI 运行。'
+        : '当前为学生端运行环境，绝对禁止渲染“未配置”徽标、API Key 输入弹窗或大模型参数配置界面！所有 AI 功能默认就绪，直接使用 window.askAI 即可。'
+    }`
+  );
 
   if (prefs) {
     const lines: string[] = [];
@@ -116,8 +129,9 @@ export function enhanceStudentPrompt(originalPrompt: string, options: EnhanceOpt
 1. 语法与作用域检查：所有函数在使用前必须先声明并实现，绝对不能出现未定义引用或调用错误。
 2. 避免数值异常：所有参与坐标与动画计算的变量必须做好 NaN 防护与除零保护（如 \`Math.hypot(...) || 0.001\`）。
 3. 坐标转换纠偏：在 Canvas 点击事件中，请使用内置的 \`const pos = window.getCanvasCoords(canvas, e);\`，避免因视口偏移导致点击无响应。
-4. 动态音效：如需播放声音，直接使用全局内置的 \`window.playSfx('pop'|'hit'|'coin'|'win'|'gameover')\`，无需手写 AudioContext。
-5. 请重新输出一个完整的、排版考究、功能饱满且零报错的模块化工程代码。${contextSuffix}`;
+4. 按钮与 AI 调用自愈：凡涉及“一键生成”等 AI 交互按钮，务必使用 \`addEventListener\` 可靠绑定，直接调用 \`await window.askAI(...)\`，不索要本地 API Key、不显示“未配置”，并在空输入时自动采用示例默认值且立刻呈现加载与结果。
+5. 动态音效：如需播放声音，直接使用全局内置的 \`window.playSfx('pop'|'hit'|'coin'|'win'|'gameover')\`，无需手写 AudioContext。
+6. 请重新输出一个完整的、排版考究、功能饱满且零报错的模块化工程代码。${contextSuffix}`;
   }
 
   // 2. 降级保底重构增强 (Fallback Rewrite Prompt)
@@ -334,6 +348,7 @@ ${inheritHint}直接输出唯一一个从 <!DOCTYPE html> 到 </html> 的完整�
 
 步骤四【稳健的闭环与按钮响应铁律】：
 - 界面上所有的 Restart / 重新开始按钮所调用的函数，必须明确声明为 \`window.restart = function() { ... }\`，确保点击按钮 100% 触发重置开局！
+- 若应用为工具/生成器（如“教学演示生成器”“出题器”等），右侧/主结果面板加载即展示清晰的示例或引导状态（绝不留大片空白），“一键生成”按钮必须使用 \`await window.askAI(...)\` 并具备输入自动兜底、加载反馈与完整错误显示。
 - 【画布视觉对比度】：Canvas 必须绘制深色或渐变背景（如 #090d16、暗蓝夜空），文本与主体必须高亮显眼，绝不能白底配白字！
 - 所有实体在碰撞时若非射击/消除类游戏，严禁销毁导致屏幕空无一物。
 - 所有函数与变量先声明再调用，严禁调用未定义函数，确保 JavaScript 零报错！
