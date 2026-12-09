@@ -31,7 +31,7 @@ const nextConfig: NextConfig = {
     if (!isServer) {
       config.output = {
         ...config.output,
-        chunkLoadTimeout: 20000,
+        chunkLoadTimeout: 45000,
       };
 
       class VibeChunkRetryRuntimeModule extends webpack.RuntimeModule {

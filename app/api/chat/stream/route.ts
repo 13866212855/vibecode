@@ -76,7 +76,10 @@ export async function POST(req: NextRequest) {
 
     const config = getConfig();
     const apiKey = sanitizeApiKey(config.api_key);
-    const modelName = (config.model_name || 'agnes-2.5-flash').trim();
+    const configuredTextModel = (config.model_name || 'agnes-2.5-flash').trim();
+    const configuredVisionModel = (config.vision_model_name || '').trim();
+    const isImageGenOnly = (name: string) =>
+      /^(agnes-image-|cogview|dall-e|flux|sdxl|stable-diffusion|midjourney)/i.test(name);
 
     if (!apiKey) {
       return NextResponse.json(
@@ -113,6 +116,8 @@ export async function POST(req: NextRequest) {
       { role: 'system', content: systemPrompt },
     ];
 
+    let hasConversationImages = false;
+
     if (Array.isArray(messages)) {
       const validMessages = messages
         .map((msg) => {
@@ -139,6 +144,12 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      hasConversationImages = preparedImagesPerIndex.size > 0;
+      const provisionalModel =
+        hasConversationImages && configuredVisionModel && !isImageGenOnly(configuredVisionModel)
+          ? configuredVisionModel
+          : configuredTextModel;
+
       validMessages.forEach((msg, index) => {
         const attachedImages = preparedImagesPerIndex.get(index) || [];
         const hasImages = attachedImages.length > 0;
@@ -153,7 +164,7 @@ export async function POST(req: NextRequest) {
             .reverse()
             .find((m) => m.role === 'assistant');
           textContent = enhanceStudentPrompt(textContent, {
-            modelName,
+            modelName: provisionalModel,
             isMultiTurn,
             previousAssistantMsg: lastAssistant ? String(lastAssistant.content) : undefined,
             agentPreferences: effectivePrefs,
@@ -176,6 +187,13 @@ export async function POST(req: NextRequest) {
         }
       });
     }
+
+    const modelName =
+      hasConversationImages && configuredVisionModel && !isImageGenOnly(configuredVisionModel)
+        ? configuredVisionModel
+        : hasConversationImages && isImageGenOnly(configuredTextModel) && baseUrl.includes('apihub.agnes-ai.com')
+        ? 'agnes-2.5-flash'
+        : configuredTextModel;
 
     const safeMaxTokens = resolveSafeMaxTokens(modelName, max_tokens);
     const makePayload = (tokensLimit: number) => ({

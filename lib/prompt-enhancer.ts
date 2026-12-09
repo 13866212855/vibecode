@@ -25,13 +25,16 @@ function buildAgentContextBlock(options: EnhanceOptions): string {
   const isTeachingRole = options.userRole === 'teacher' || options.userRole === 'superadmin';
 
   sections.push(
-    `【沙箱内置 AI 生成超能力与角色权限铁律】：
-- 沙箱已内置免密钥文本生成函数 \`await window.askAI(prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.generateText\`，直接返回字符串，底层自动调用平台默认大模型）。
-- 凡包含“一键生成”“生成”“AI创作”等按钮的功能，必须可靠绑定点击事件并直接调用 \`await window.askAI(...)\`：点击后须立即自动兜底空输入（或提示）并展示明显加载中状态，将结果渲染到预览/输出面板，并用 try/catch 清晰展示异常，绝对严禁点击无反应、静默 return 或弹窗索要 API Key！
+    `【沙箱内置 AI 生成与多模态图像视觉识别超能力】：
+- 沙箱已内置免密钥、自动鉴权的多模态 AI 接口，**同时支持文本生成与图像视觉识别 / OCR（手写识别、涂鸦识别、上传图片分析、物体/题目识别）**：
+  1. 文本生成：\`await window.askAI(prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.generateText\`，返回字符串）。
+  2. 图像视觉识别（OCR/看图首选）：\`await window.analyzeImage(imageOrCanvas, prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.recognizeImage\`）。第一个参数可直接传 \`<canvas>\` DOM 元素、\`<img>\`、\`File\`、\`data:image/...\` Base64 或图片数组，底层自动压缩编码并调用多模态视觉模型！也可调用 \`await window.askAI(prompt, { images: [imageOrCanvas], ... })\`。
+- **严禁误判**：沙箱 **100% 支持视觉图像识别**！绝不允许在代码注释、提示或界面中声称“沙箱不支持图像识别/OCR”而阉割识别功能，也绝不允许把 Base64 字符串当作纯文本拼进 prompt！
+- 凡包含“一键生成”“识别”“OCR”“手写转文字”“生成”“AI创作”等按钮的功能，必须可靠绑定点击事件并直接调用 \`await window.analyzeImage(...)\` 或 \`await window.askAI(...)\`：点击后须立即展示加载中状态，将结果渲染到面板，并用 try/catch 清晰展示异常，绝对严禁点击无反应、静默 return 或弹窗索要 API Key！
 - 权限隔离铁律：当前沙箱环境变量 \`window.__VIBE_CAN_CONFIGURE_MODEL__\` 为 \`${isTeachingRole ? 'true' : 'false'}\`。${
       isTeachingRole
-        ? '仅教师/管理员可见默认模型参数调节入口；绝不可在未配置本地 Key 时显示“未配置”，默认可直接通过 window.askAI 运行。'
-        : '当前为学生端运行环境，绝对禁止渲染“未配置”徽标、API Key 输入弹窗或大模型参数配置界面！所有 AI 功能默认就绪，直接使用 window.askAI 即可。'
+        ? '仅教师/管理员可见默认模型参数调节入口；绝不可在未配置本地 Key 时显示“未配置”，默认可直接通过 window.askAI / window.analyzeImage 运行。'
+        : '当前为学生端运行环境，绝对禁止渲染“未配置”徽标、API Key 输入弹窗或大模型参数配置界面！所有 AI 与图像识别功能默认就绪，直接使用 window.askAI / window.analyzeImage 即可。'
     }`
   );
 
@@ -153,7 +156,7 @@ export function enhanceStudentPrompt(originalPrompt: string, options: EnhanceOpt
 1. 语法与作用域检查：所有函数在使用前必须先声明并实现，绝对不能出现未定义引用或调用错误。
 2. 避免数值异常：所有参与坐标与动画计算的变量必须做好 NaN 防护与除零保护（如 \`Math.hypot(...) || 0.001\`）。
 3. 坐标转换纠偏：在 Canvas 点击事件中，请使用内置的 \`const pos = window.getCanvasCoords(canvas, e);\`，避免因视口偏移导致点击无响应。
-4. 按钮与 AI 调用自愈：凡涉及“一键生成”等 AI 交互按钮，务必使用 \`addEventListener\` 可靠绑定，直接调用 \`await window.askAI(...)\`，不索要本地 API Key、不显示“未配置”，并在空输入时自动采用示例默认值且立刻呈现加载与结果。
+4. 按钮与 AI 调用自愈：凡涉及“一键生成”“手写/图像识别”等 AI 交互按钮，务必使用 \`addEventListener\` 可靠绑定，直接调用 \`await window.askAI(...)\` 或 \`await window.analyzeImage(canvasOrFile, prompt)\`（严禁把 Base64 拼成纯文本，也不得删除识图功能），不索要本地 API Key、不显示“未配置”，并立刻呈现加载与结果。
 5. 动态音效：如需播放声音，直接使用全局内置的 \`window.playSfx('pop'|'hit'|'coin'|'win'|'gameover')\`，无需手写 AudioContext。
 6. 请重新输出一个完整的、排版考究、功能饱满且零报错的模块化工程代码。${contextSuffix}`;
   }
@@ -372,7 +375,7 @@ ${inheritHint}直接输出唯一一个从 <!DOCTYPE html> 到 </html> 的完整�
 
 步骤四【稳健的闭环与按钮响应铁律】：
 - 界面上所有的 Restart / 重新开始按钮所调用的函数，必须明确声明为 \`window.restart = function() { ... }\`，确保点击按钮 100% 触发重置开局！
-- 若应用为工具/生成器（如“教学演示生成器”“出题器”等），右侧/主结果面板加载即展示清晰的示例或引导状态（绝不留大片空白），“一键生成”按钮必须使用 \`await window.askAI(...)\` 并具备输入自动兜底、加载反馈与完整错误显示。
+- 若应用为工具/生成器/识图器（如“教学演示生成器”“手写识别”“看图识字”“出题器”等），右侧/主结果面板加载即展示清晰的示例或引导状态（绝不留大片空白），“一键生成”或“识别”按钮必须直接调用 \`await window.askAI(...)\` 或 \`await window.analyzeImage(canvasOrFile, prompt)\` 并具备加载反馈与完整错误显示（手写/图片识别可直接传 \`canvas\` 或 \`File\`，无需手动拼接 Base64 到文本）。
 - 【画布视觉对比度】：Canvas 必须绘制深色或渐变背景（如 #090d16、暗蓝夜空），文本与主体必须高亮显眼，绝不能白底配白字！
 - 所有实体在碰撞时若非射击/消除类游戏，严禁销毁导致屏幕空无一物。
 - 所有函数与变量先声明再调用，严禁调用未定义函数，确保 JavaScript 零报错！

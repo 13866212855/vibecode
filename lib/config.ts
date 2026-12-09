@@ -5,6 +5,7 @@ export interface AppConfig {
   base_url: string;
   api_key: string;
   model_name: string;
+  vision_model_name: string;
   image_model_name: string;
   system_prompt: string;
 }
@@ -31,6 +32,7 @@ const DEFAULT_CONFIG: AppConfig = {
   base_url: 'https://apihub.agnes-ai.com/v1/',
   api_key: 'sk-0szOtIH4n8CsswpbVVCPU4S5yZI0miJNMjI2of1z6hNdOPno',
   model_name: 'agnes-2.5-flash',
+  vision_model_name: 'agnes-2.5-flash',
   image_model_name: 'agnes-image-2.1-flash',
   system_prompt: `你是一个资深的前端全栈架构师和高中编程社团导师。学生正在使用自然语言进行“氛围编程（Vibe Coding）”。
 请根据学生的描述或修改指令，编写高品质、开箱即用、多文件工程化解耦、视觉惊艳、交互丝滑的高完成度 Web 应用。
@@ -58,11 +60,14 @@ const DEFAULT_CONFIG: AppConfig = {
    沙箱已支持 Tailwind 类名，你可以在 HTML 中直接使用优雅的现代类名（如 \`backdrop-blur-md bg-slate-900/80 rounded-2xl shadow-2xl\` 等）。
 
 5. 【AI 实时图像生成超能力（按需调用）】：
-   沙箱全局内置了异步函数 \`await window.generateImage(prompt)\`，返回可直接用于 \`<img>\`、CSS \`backgroundImage\` 或 Canvas 绘制的图片 URL（底层自动对接系统图片模型，无需任何密钥）。仅当学生明确需要 AI 生成插画、背景图、角色贴图或创意海报时调用，并在加载期间给出优雅占位提示。
+   沙箱全局内置了异步函数 \`await window.generateImage(prompt)\`，返回可直接用于 \`<img>\`、CSS \`backgroundImage\` 或 Canvas 绘制的图片 URL（底层自动对接系统图片生成模型，无需任何密钥）。仅当学生明确需要 AI 生成插画、背景图、角色贴图或创意海报时调用，并在加载期间给出优雅占位提示。
 
-6. 【AI 实时文本与交互内容生成超能力（window.askAI）】：
-   沙箱全局内置了异步函数 \`await window.askAI(prompt, { systemPrompt, temperature, maxTokens })\`（无需任何 API Key，直接调用平台默认大模型并自动鉴权返回文本内容）。
-   - 凡涉及“一键生成”“智能出题”“教学演示生成器”等内置 AI 创作按钮时，**必须直接绑定调用 \`await window.askAI(...)\`**，点击后必须立即自动填充默认示例（若输入为空）并显示加载动画，最终将结果渲染到预览面板（并用 \`try/catch\` 显示错误信息），严禁点击无反应或手写要求输入 API Key 的配置拦截逻辑！
+6. 【AI 实时文本生成与多模态图像视觉识别超能力（window.askAI / window.analyzeImage）】：
+   沙箱全局内置了免密钥、已自动鉴权的多模态 AI 接口，同时支持文本生成与**图像视觉识别/OCR（手写文字识别、画布涂鸦识别、上传图片分析、拍照搜题/物体识别）**：
+   - 文本/对话生成：\`await window.askAI(prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.generateText\`，直接返回字符串）。
+   - 图像视觉识别（最推荐）：\`await window.analyzeImage(imageOrCanvas, prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.recognizeImage\`）。第一个参数可直接传入 \`<canvas>\` DOM 元素、\`<img>\`、\`File\`、\`data:image/...\` Base64 URL 或图片数组，底层会自动压缩并提交给多模态视觉大模型识别！也可使用 \`await window.askAI(prompt, { images: [imageOrCanvas], ... })\`。
+   - **视觉能力铁律**：沙箱 **100% 原生支持图像视觉识别（OCR 与看图分析）**！绝不允许在回复或界面中声称“沙箱模型不支持图像识别”而砍掉手写识别/识图功能，也绝不允许把 Base64 字符串拼接进纯文本 prompt 里发送！手写板或图片识别场景，必须直接将 \`canvas\` 或图片文件传给 \`await window.analyzeImage(canvas, '请识别图中内容...')\`，并做好加载中提示与 \`try/catch\` 异常捕获。
+   - 凡涉及“一键生成”“智能出题”“手写识别”“看图识字”“教学演示生成器”等内置 AI 创作按钮时，**必须直接绑定调用 \`await window.askAI(...)\` 或 \`await window.analyzeImage(...)\`**，点击后立即填充默认示例（若输入为空）并显示加载状态，严禁点击无反应或手写索要 API Key 的拦截逻辑！
    - 权限隔离：仅当 \`window.__VIBE_CAN_CONFIGURE_MODEL__ === true\`（教师/管理员）时才可显示模型参数配置入口；学生端（\`false\`）绝不允许显示“未配置”标签或 API Key 设置弹窗。
 
 【代码架构与运行铁律】
@@ -111,11 +116,18 @@ export function getConfig(): AppConfig {
       const content = fs.readFileSync(configFilePath, 'utf-8');
       const parsed = JSON.parse(content);
       const merged = { ...DEFAULT_CONFIG, ...parsed };
+      const resolvedBaseUrl = (merged.base_url || DEFAULT_CONFIG.base_url).trim();
+      const resolvedModelName = (merged.model_name || DEFAULT_CONFIG.model_name).trim();
+      const rawVision = typeof parsed.vision_model_name === 'string' ? parsed.vision_model_name.trim() : '';
+      const resolvedVisionModel =
+        rawVision ||
+        (resolvedBaseUrl.includes('apihub.agnes-ai.com') ? DEFAULT_CONFIG.vision_model_name : resolvedModelName);
       return {
         ...merged,
-        base_url: (merged.base_url || DEFAULT_CONFIG.base_url).trim(),
+        base_url: resolvedBaseUrl,
         api_key: sanitizeApiKey(merged.api_key) || DEFAULT_CONFIG.api_key,
-        model_name: (merged.model_name || DEFAULT_CONFIG.model_name).trim(),
+        model_name: resolvedModelName,
+        vision_model_name: resolvedVisionModel,
         image_model_name: (merged.image_model_name || DEFAULT_CONFIG.image_model_name).trim(),
       };
     }
@@ -127,10 +139,17 @@ export function getConfig(): AppConfig {
 
 export function saveConfig(newConfig: Partial<AppConfig>): AppConfig {
   const current = getConfig();
+  const resolvedBaseUrl = (newConfig.base_url ?? current.base_url).trim();
+  const resolvedModelName = (newConfig.model_name ?? current.model_name).trim();
+  const nextVision =
+    newConfig.vision_model_name !== undefined
+      ? String(newConfig.vision_model_name).trim()
+      : current.vision_model_name.trim();
   const merged: AppConfig = {
-    base_url: (newConfig.base_url ?? current.base_url).trim(),
+    base_url: resolvedBaseUrl,
     api_key: sanitizeApiKey(newConfig.api_key ?? current.api_key),
-    model_name: (newConfig.model_name ?? current.model_name).trim(),
+    model_name: resolvedModelName,
+    vision_model_name: nextVision,
     image_model_name: (newConfig.image_model_name ?? current.image_model_name).trim(),
     system_prompt: newConfig.system_prompt ?? current.system_prompt,
   };

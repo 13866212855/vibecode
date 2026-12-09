@@ -43,15 +43,11 @@ import {
   LogOut,
   ImagePlus,
 } from 'lucide-react';
-import dynamic from 'next/dynamic';
-import type { ProjectItem } from '@/components/ProjectGalleryModal';
-import type { SettingsSectionId } from '@/components/AgentSettingsModal';
+import UploadProjectModal from '@/components/UploadProjectModal';
+import ProjectGalleryModal, { type ProjectItem } from '@/components/ProjectGalleryModal';
+import SourceCodeEditorModal from '@/components/SourceCodeEditorModal';
+import AgentSettingsModal, { type SettingsSectionId } from '@/components/AgentSettingsModal';
 import SkillSelectorBar from '@/components/SkillSelectorBar';
-
-const UploadProjectModal = dynamic(() => import('@/components/UploadProjectModal'), { ssr: false });
-const ProjectGalleryModal = dynamic(() => import('@/components/ProjectGalleryModal'), { ssr: false });
-const SourceCodeEditorModal = dynamic(() => import('@/components/SourceCodeEditorModal'), { ssr: false });
-const AgentSettingsModal = dynamic(() => import('@/components/AgentSettingsModal'), { ssr: false });
 import { useSession } from '@/components/session-provider';
 import { getAuthorCredentials } from '@/lib/author-client';
 import {
@@ -694,26 +690,125 @@ ${externalLibs}
     return data.url;
   };
 
-  // 6c. Role & Model Readiness Flags + Built-In AI Text Generation Proxy (window.askAI)
+  // 6c. Role & Model Readiness Flags + Built-In Multimodal AI Proxy (window.askAI & window.analyzeImage)
   window.__VIBE_USER_ROLE__ = ${JSON.stringify(sandboxUserRole)};
   window.__VIBE_CAN_CONFIGURE_MODEL__ = ${isTeachingRole ? 'true' : 'false'};
   window.__VIBE_HAS_DEFAULT_MODEL__ = ${hasDefaultModel ? 'true' : 'false'};
+  window.__VIBE_SUPPORTS_VISION__ = ${hasDefaultModel ? 'true' : 'false'};
+
+  async function __vibeNormalizeImageInput(input) {
+    if (!input) return '';
+    var dataUrl = '';
+    try {
+      if (typeof input === 'string') {
+        dataUrl = input.trim();
+      } else if (typeof HTMLCanvasElement !== 'undefined' && input instanceof HTMLCanvasElement) {
+        dataUrl = input.toDataURL('image/png');
+      } else if (typeof HTMLImageElement !== 'undefined' && input instanceof HTMLImageElement) {
+        if (input.src && input.src.indexOf('data:image/') === 0) {
+          dataUrl = input.src;
+        } else {
+          var imgCvs = document.createElement('canvas');
+          imgCvs.width = input.naturalWidth || input.width || 512;
+          imgCvs.height = input.naturalHeight || input.height || 512;
+          var ictx = imgCvs.getContext('2d');
+          if (ictx) {
+            ictx.drawImage(input, 0, 0, imgCvs.width, imgCvs.height);
+            dataUrl = imgCvs.toDataURL('image/png');
+          }
+        }
+      } else if (typeof Blob !== 'undefined' && input instanceof Blob) {
+        dataUrl = await new Promise(function(resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function() { resolve(typeof reader.result === 'string' ? reader.result : ''); };
+          reader.onerror = function() { reject(new Error('读取图片失败')); };
+          reader.readAsDataURL(input);
+        });
+      } else if (typeof input === 'object') {
+        dataUrl = input.dataUrl || input.url || (input.image_url && (typeof input.image_url === 'string' ? input.image_url : input.image_url.url)) || '';
+      }
+      if (!dataUrl || dataUrl.indexOf('data:image/') !== 0) return '';
+      if (dataUrl.length <= 1600000) return dataUrl;
+      // Downscale oversized dataUrl cleanly on an offscreen canvas
+      var loadedImg = await new Promise(function(resolve, reject) {
+        var el = new Image();
+        el.onload = function() { resolve(el); };
+        el.onerror = function() { reject(new Error('图片解析失败')); };
+        el.src = dataUrl;
+      });
+      var maxDim = 1400;
+      var w = loadedImg.naturalWidth || loadedImg.width || 1;
+      var h = loadedImg.naturalHeight || loadedImg.height || 1;
+      if (w > maxDim || h > maxDim) {
+        var ratio = Math.min(maxDim / w, maxDim / h);
+        w = Math.max(1, Math.round(w * ratio));
+        h = Math.max(1, Math.round(h * ratio));
+      }
+      var resizeCvs = document.createElement('canvas');
+      resizeCvs.width = w;
+      resizeCvs.height = h;
+      var rctx = resizeCvs.getContext('2d');
+      if (!rctx) return dataUrl;
+      rctx.drawImage(loadedImg, 0, 0, w, h);
+      var out = resizeCvs.toDataURL('image/webp', 0.88);
+      if (out.length > 1600000) {
+        out = resizeCvs.toDataURL('image/jpeg', 0.82);
+      }
+      return out;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  async function __vibeNormalizeImagesList(raw) {
+    if (!raw) return [];
+    var arr = Array.isArray(raw) ? raw : [raw];
+    var out = [];
+    for (var i = 0; i < arr.length && out.length < 4; i++) {
+      var u = await __vibeNormalizeImageInput(arr[i]);
+      if (u && out.indexOf(u) === -1) out.push(u);
+    }
+    return out;
+  }
+
+  function __vibeGetOrigin() {
+    try {
+      if (window.parent && window.parent.location && window.parent.location.origin && window.parent.location.origin !== 'null') {
+        return window.parent.location.origin;
+      }
+    } catch(e) {}
+    return '';
+  }
 
   window.askAI = window.generateText = window.callAI = async function(promptOrMessages, opts) {
     opts = opts || {};
-    var origin = '';
-    try {
-      if (window.parent && window.parent.location && window.parent.location.origin && window.parent.location.origin !== 'null') {
-        origin = window.parent.location.origin;
-      }
-    } catch(e) {}
+    var origin = __vibeGetOrigin();
+    if (promptOrMessages && typeof promptOrMessages === 'object' && !Array.isArray(promptOrMessages) && (typeof promptOrMessages.prompt === 'string' || promptOrMessages.image || promptOrMessages.images)) {
+      opts = Object.assign({}, promptOrMessages, opts);
+      promptOrMessages = opts.prompt || '';
+    }
     var payload = {
       systemPrompt: typeof opts.systemPrompt === 'string' ? opts.systemPrompt : '',
       temperature: typeof opts.temperature === 'number' ? opts.temperature : 0.7,
       maxTokens: typeof opts.maxTokens === 'number' ? opts.maxTokens : 4096
     };
+    var optImages = await __vibeNormalizeImagesList(opts.images || opts.image);
+    if (optImages.length > 0) {
+      payload.images = optImages;
+    }
     if (Array.isArray(promptOrMessages)) {
-      payload.messages = promptOrMessages;
+      var normalizedMsgs = [];
+      for (var mIdx = 0; mIdx < promptOrMessages.length; mIdx++) {
+        var msg = promptOrMessages[mIdx];
+        if (!msg || typeof msg !== 'object') continue;
+        var nextMsg = { role: msg.role, content: msg.content };
+        if (msg.images || msg.image) {
+          var mImgs = await __vibeNormalizeImagesList(msg.images || msg.image);
+          if (mImgs.length > 0) nextMsg.images = mImgs;
+        }
+        normalizedMsgs.push(nextMsg);
+      }
+      payload.messages = normalizedMsgs;
     } else {
       payload.prompt = String(promptOrMessages == null ? '' : promptOrMessages);
     }
@@ -728,6 +823,20 @@ ${externalLibs}
       throw new Error(data.detail || 'AI 生成请求失败');
     }
     return data.text;
+  };
+
+  window.analyzeImage = window.recognizeImage = window.visionAI = async function(imageInput, promptText, opts) {
+    opts = opts || {};
+    if (promptText && typeof promptText === 'object') {
+      opts = promptText;
+      promptText = opts.prompt || '';
+    }
+    var imgs = await __vibeNormalizeImagesList(imageInput);
+    if (imgs.length === 0) {
+      throw new Error('未检测到有效的图片或画布内容');
+    }
+    var finalPrompt = (typeof promptText === 'string' && promptText.trim()) ? promptText.trim() : '请准确识别并描述图片中的文字或图形内容。';
+    return window.askAI(finalPrompt, Object.assign({}, opts, { images: imgs }));
   };
 
   // Student UI safeguard: never display "未配置" status pill when default model is provided
@@ -2009,7 +2118,7 @@ ${externalLibs}
 
 【极重要防崩溃与完整功能要求】：
 1. 请彻底修复该错误。所有函数和变量必须在使用前完整声明并实现逻辑，绝对严禁只写一个空壳函数或空函数体应付差事！
-2. 凡涉及“一键生成”等 AI 交互按钮，务必直接调用内置 \`await window.askAI(...)\`，严禁在学生端显示“未配置”或索要本地 API Key，并确保点击有即时加载和结果展示。
+2. 凡涉及“一键生成”“手写/图像识别”等 AI 交互按钮，务必直接调用内置 \`await window.askAI(...)\` 或 \`await window.analyzeImage(canvasOrFile, prompt)\`（沙箱原生支持视觉识别，严禁删去识图功能或把 Base64 当纯文本传递），严禁在学生端显示“未配置”或索要本地 API Key，并确保点击有即时加载和结果展示。
 3. 重新输出完整的工程代码，必须完整保留并保证运行：核心交互功能、主循环帧刷新清屏（如有 Canvas）、碰撞判定与视觉渲染！
 4. 页面加载后与交互过程中必须 100% 稳定运行、零报错、画面完整！`;
     setSandboxError(null);

@@ -35,12 +35,10 @@ import {
   CheckCheck,
   FileArchive,
 } from 'lucide-react';
-import dynamic from 'next/dynamic';
 import { useSession } from '@/components/session-provider';
-
-const AdminProjectsTab = dynamic(() => import('@/components/AdminProjectsTab'), { ssr: false });
-const AdminSkillManager = dynamic(() => import('@/components/AdminSkillManager'), { ssr: false });
-const PlatformAdminPanel = dynamic(() => import('@/components/PlatformAdminPanel'), { ssr: false });
+import AdminProjectsTab from '@/components/AdminProjectsTab';
+import AdminSkillManager from '@/components/AdminSkillManager';
+import PlatformAdminPanel from '@/components/PlatformAdminPanel';
 
 interface ModelCandidate {
   name: string;
@@ -65,8 +63,8 @@ const MODEL_CANDIDATES: ModelCandidate[] = [
     recommendedImageModel: 'agnes-image-2.1-flash',
     tag: '⭐ 默认开箱即用',
     tagStyle: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-    description: '系统默认内置通道（文本 agnes-2.5-flash + 图片 agnes-image-2.1-flash），无需额外后台配置即可直接生成代码与图片。',
-    features: ['免配置开箱即用', '支持文本+生图双模', '响应稳定'],
+    description: '系统默认内置通道（文本+视觉识别 agnes-2.5-flash + 文生图 agnes-image-2.1-flash），开箱即支持代码生成、手写/图片识别与生图。',
+    features: ['免配置开箱即用', '文本+视觉识别+生图', '响应稳定'],
   },
   {
     name: 'glm-5.3-flash',
@@ -209,6 +207,7 @@ export default function AdminPage() {
     base_url: 'https://apihub.agnes-ai.com/v1/',
     api_key: '',
     model_name: 'agnes-2.5-flash',
+    vision_model_name: 'agnes-2.5-flash',
     image_model_name: 'agnes-image-2.1-flash',
     system_prompt: '',
   });
@@ -513,6 +512,7 @@ export default function AdminPage() {
     const nextConfig = {
       ...config,
       model_name: candidate.name,
+      vision_model_name: candidate.provider === 'agnes' ? 'agnes-2.5-flash' : '',
       base_url: candidate.recommendedBaseUrl || config.base_url,
       image_model_name: candidate.recommendedImageModel || config.image_model_name,
       ...(candidate.provider === 'ollama' && !config.api_key ? { api_key: 'ollama' } : {}),
@@ -608,7 +608,15 @@ export default function AdminPage() {
    沙箱已支持 Tailwind 类名，你可以在 HTML 中直接使用优雅的现代类名（如 \`backdrop-blur-md bg-slate-900/80 rounded-2xl shadow-2xl\` 等）。
 
 5. 【AI 实时图像生成超能力（按需调用）】：
-   沙箱全局内置了异步函数 \`await window.generateImage(prompt)\`，返回可直接用于 \`<img>\`、CSS \`backgroundImage\` 或 Canvas 绘制的图片 URL（底层自动对接系统图片模型，无需任何密钥）。仅当学生明确需要 AI 生成插画、背景图、角色贴图或创意海报时调用，并在加载期间给出优雅占位提示。
+   沙箱全局内置了异步函数 \`await window.generateImage(prompt)\`，返回可直接用于 \`<img>\`、CSS \`backgroundImage\` 或 Canvas 绘制的图片 URL（底层自动对接系统图片生成模型，无需任何密钥）。仅当学生明确需要 AI 生成插画、背景图、角色贴图或创意海报时调用，并在加载期间给出优雅占位提示。
+
+6. 【AI 实时文本生成与多模态图像视觉识别超能力（window.askAI / window.analyzeImage）】：
+   沙箱全局内置了免密钥、已自动鉴权的多模态 AI 接口，同时支持文本生成与**图像视觉识别/OCR（手写文字识别、画布涂鸦识别、上传图片分析、拍照搜题/物体识别）**：
+   - 文本/对话生成：\`await window.askAI(prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.generateText\`，直接返回字符串）。
+   - 图像视觉识别（最推荐）：\`await window.analyzeImage(imageOrCanvas, prompt, { systemPrompt, temperature, maxTokens })\`（别名 \`window.recognizeImage\`）。第一个参数可直接传入 \`<canvas>\` DOM 元素、\`<img>\`、\`File\`、\`data:image/...\` Base64 URL 或图片数组，底层会自动压缩并提交给多模态视觉大模型识别！也可使用 \`await window.askAI(prompt, { images: [imageOrCanvas], ... })\`。
+   - **视觉能力铁律**：沙箱 **100% 原生支持图像视觉识别（OCR 与看图分析）**！绝不允许在回复或界面中声称“沙箱模型不支持图像识别”而砍掉手写识别/识图功能，也绝不允许把 Base64 字符串拼接进纯文本 prompt 里发送！手写板或图片识别场景，必须直接将 \`canvas\` 或图片文件传给 \`await window.analyzeImage(canvas, '请识别图中内容...')\`，并做好加载中提示与 \`try/catch\` 异常捕获。
+   - 凡涉及“一键生成”“智能出题”“手写识别”“看图识字”“教学演示生成器”等内置 AI 创作按钮时，**必须直接绑定调用 \`await window.askAI(...)\` 或 \`await window.analyzeImage(...)\`**，点击后立即填充默认示例（若输入为空）并显示加载状态，严禁点击无反应或手写索要 API Key 的拦截逻辑！
+   - 权限隔离：仅当 \`window.__VIBE_CAN_CONFIGURE_MODEL__ === true\`（教师/管理员）时才可显示模型参数配置入口；学生端（\`false\`）绝不允许显示“未配置”标签或 API Key 设置弹窗。
 
 【代码架构与运行铁律】
 1. 【多文件解耦标准】：
@@ -1584,8 +1592,25 @@ export default function AdminPage() {
                         <div className="pt-2 space-y-1.5">
                           <label className="block text-xs font-medium text-slate-300 flex items-center justify-between">
                             <span className="flex items-center space-x-1.5">
+                              <Eye className="w-3.5 h-3.5 text-sky-400" />
+                              <span>Vision Model Name (图像/手写识别模型 · 可选)</span>
+                            </span>
+                            <span className="text-[11px] text-slate-500">留空则沿用主模型</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={config.vision_model_name}
+                            onChange={(e) => setConfig({ ...config, vision_model_name: e.target.value })}
+                            placeholder="默认 agnes-2.5-flash（支持看图、OCR、手写识别）"
+                            className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-white font-mono focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
+                          />
+                        </div>
+
+                        <div className="pt-2 space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300 flex items-center justify-between">
+                            <span className="flex items-center space-x-1.5">
                               <Sparkles className="w-3.5 h-3.5 text-teal-400" />
-                              <span>Image Model Name (图片生成模型)</span>
+                              <span>Image Model Name (文生图模型)</span>
                             </span>
                             <button
                               type="button"
@@ -1608,7 +1633,7 @@ export default function AdminPage() {
                       </div>
 
                       <p className="text-[11px] text-slate-500">
-                        系统默认配置：文本 <span className="text-emerald-400 font-mono font-semibold">agnes-2.5-flash</span> · 图片 <span className="text-teal-400 font-mono font-semibold">agnes-image-2.1-flash</span>
+                        系统默认配置：文本/视觉识别 <span className="text-emerald-400 font-mono font-semibold">agnes-2.5-flash</span> · 文生图 <span className="text-teal-400 font-mono font-semibold">agnes-image-2.1-flash</span>
                       </p>
                     </div>
                   </div>
