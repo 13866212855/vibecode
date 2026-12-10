@@ -1151,6 +1151,10 @@ ${externalLibs}
   // Listen to sandbox events (errors, logs, canvas focus)
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      // 只接受与本页面同源的沙箱发来的消息（工作台沙箱、全屏预览、源码编辑器的预览）。
+      // 作品广场和后台的「试玩」是隔离源（origin 为 "null"），别人作品里的脚本即使发来
+      // 伪造的运行错误或重载请求，也在这里被挡下。
+      if (event.origin !== window.location.origin) return;
       const data = event.data;
       if (!data || typeof data !== 'object') return;
 
@@ -1225,7 +1229,8 @@ ${externalLibs}
 
   const fetchProjectsCount = useCallback(async () => {
     try {
-      const res = await fetch('/api/projects');
+      // 角标对应作品广场的「全部共享作品」：只数公开作品，不含自己的私有作品
+      const res = await fetch('/api/projects?visibility=public', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         setTotalProjectsCount(data.total || 0);
@@ -1461,7 +1466,9 @@ ${externalLibs}
   };
 
   const handleProjectUploaded = (project: any) => {
-    setTotalProjectsCount((prev) => prev + 1);
+    if (project?.isPublic !== false) {
+      setTotalProjectsCount((prev) => prev + 1);
+    }
     const savedStepsCount = Array.isArray(project?.promptHistory) ? project.promptHistory.length : 0;
     const savedShotCount = Array.isArray(project?.promptHistory)
       ? project.promptHistory.filter((s: any) => Boolean(s?.screenshotFile)).length
@@ -1477,7 +1484,7 @@ ${externalLibs}
       isSystemNotice: true,
       content: isPublicProj
         ? `🎉 你的作品《${project.title}》（作者：${project.author}）已成功上传到社团服务器并公开共享！${processText}\n\n所有同学与老师均可在【作品广场】或【后台面板】中浏览试玩与回顾提示词过程！`
-        : `🔒 你的作品《${project.title}》（作者：${project.author}）已设为私有保存至服务器！${processText}\n\n仅自己（在“我的作品”中）和老师可见，可随时回顾提示词过程或切换为公开共享。`,
+        : `🔒 你的作品《${project.title}》（作者：${project.author}）已设为私有保存至服务器！${processText}\n\n仅自己（在“我的作品”中）和带班老师可见，可随时回顾提示词过程或切换为公开共享。`,
     };
     setMessages((prev) => [...prev, noticeMsg]);
   };
@@ -3944,7 +3951,11 @@ ${externalLibs}
       {showGalleryModal && (
         <ProjectGalleryModal
           isOpen={showGalleryModal}
-          onClose={() => setShowGalleryModal(false)}
+          onClose={() => {
+            // 关掉广场时重数一次：里面可能改过共享或删过作品
+            setShowGalleryModal(false);
+            fetchProjectsCount();
+          }}
           theme={theme}
           initialTab={galleryInitialTab}
           onLoadProject={handleLoadProjectFromGallery}

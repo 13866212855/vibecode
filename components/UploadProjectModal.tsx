@@ -220,7 +220,7 @@ export default function UploadProjectModal({
               <p className="text-[11px] opacity-70">
                 {isPublic
                   ? '上传后将收录进作品共享广场，同学和老师均可在线浏览试玩与下载'
-                  : '上传至服务器私有保存，仅自己（在“我的作品”中）和老师可见，其他同学不可查看或下载'}
+                  : '上传至服务器私有保存，仅自己（在“我的作品”中）和带班老师可见，其他同学不可查看或下载'}
               </p>
             </div>
           </div>
@@ -259,7 +259,7 @@ export default function UploadProjectModal({
               <div>
                 共享权限:{' '}
                 <span className={successProj.isPublic !== false ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                  {successProj.isPublic !== false ? '🌐 公开共享（所有人可看可下载）' : '🔒 私有保存（仅自己可见）'}
+                  {successProj.isPublic !== false ? '🌐 公开共享（所有人可看可下载）' : '🔒 私有保存（仅自己与带班老师可见）'}
                 </span>
               </div>
               {Array.isArray(successProj.promptHistory) && successProj.promptHistory.length > 0 && (
@@ -426,7 +426,7 @@ export default function UploadProjectModal({
                   <div className="space-y-0.5">
                     <div className="text-xs font-bold">私有（不允许其他人看到）</div>
                     <p className="text-[11px] opacity-75 leading-snug">
-                      仅自己与教师后台可见，其他人不可看/不可下载
+                      仅自己与带班老师可见，其他人不可看/不可下载
                     </p>
                   </div>
                 </button>

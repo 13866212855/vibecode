@@ -4,7 +4,7 @@ import {
   getProjectById,
   addProject,
   canViewProject,
-  sanitizeProjectForClient,
+  presentProjectForViewer,
   hashOwnerSecret,
   type IncomingPromptStepInput,
 } from '@/lib/projects';
@@ -64,8 +64,9 @@ export async function GET(req: NextRequest) {
       list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     }
 
+    // 返回内容因登录者而异（isOwner / canManage / authorId），禁止任何缓存
     const result = list.map((p) => {
-      const safe = sanitizeProjectForClient(p);
+      const safe = presentProjectForViewer(p, ctx);
       const promptCount = Array.isArray(safe.promptHistory) ? safe.promptHistory.length : 0;
       if (includeCode) {
         return {
@@ -82,11 +83,14 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    return NextResponse.json({
-      success: true,
-      total: result.length,
-      projects: result,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        total: result.length,
+        projects: result,
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err?.message || 'Server error' }, { status: 500 });
   }
@@ -109,6 +113,10 @@ export async function POST(req: NextRequest) {
       sourceProjectId,
     } = body;
     const ctx = await getProjectContext(req);
+    // 没有有效会话（成员被停用后残留的请求）不允许上传，否则会产出一条不属于任何人的公开作品
+    if (!ctx.memberId) {
+      return NextResponse.json({ success: false, error: '登录已失效，请重新登录后再上传' }, { status: 401 });
+    }
 
     if (!title || typeof title !== 'string' || title.trim().length === 0) {
       return NextResponse.json({ success: false, error: '作品标题不能为空' }, { status: 400 });
@@ -165,8 +173,8 @@ export async function POST(req: NextRequest) {
       success: true,
       message: cleanIsPublic
         ? '作品上传成功！已公开同步至作品共享广场'
-        : '作品已以私有模式上传至服务器（仅自己与教师归档可见）',
-      project: sanitizeProjectForClient(newProject),
+        : '作品已以私有模式上传至服务器（仅自己与带班老师归档可见）',
+      project: presentProjectForViewer(newProject, ctx),
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err?.message || 'Upload failed' }, { status: 500 });

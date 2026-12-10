@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Search,
   Download,
@@ -27,6 +27,7 @@ import {
   History,
 } from 'lucide-react';
 import type { ProjectPromptStep } from '@/lib/prompt-history';
+import { buildIsolatedPreviewHtml } from '@/lib/preview-isolation';
 import PromptProcessViewer from '@/components/PromptProcessViewer';
 
 interface Project {
@@ -34,7 +35,10 @@ interface Project {
   title: string;
   description: string;
   author: string;
-  authorId: string;
+  authorId?: string;
+  // 由服务端按登录身份算好：是不是我上传的、能不能改共享/删除（教师不是作者时为 false）
+  isOwner?: boolean;
+  canManage?: boolean;
   category: string;
   createdAt: number;
   likes: number;
@@ -56,6 +60,16 @@ export default function AdminProjectsTab() {
   const [previewCode, setPreviewCode] = useState<string>('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewTab, setPreviewTab] = useState<'play' | 'prompts'>('play');
+  const [previewError, setPreviewError] = useState('');
+  // 连续点开多个作品时只认最后一次请求的结果
+  const previewRequestRef = useRef(0);
+  // 关闭预览时让在途的详情请求失效，否则响应回来后预览又会弹出来
+  const closePreview = () => {
+    previewRequestRef.current += 1;
+    setPreviewProject(null);
+  };
+  // 试玩预览在隔离源里运行（不带 allow-same-origin），补一份内存版本地存储兜底
+  const isolatedPreviewHtml = useMemo(() => buildIsolatedPreviewHtml(previewCode), [previewCode]);
   const [actionMessage, setActionMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const getAdminHeaders = (): Record<string, string> => ({});
@@ -125,6 +139,13 @@ export default function AdminProjectsTab() {
     }
   };
 
+  // 服务端失败文案：业务接口用 error，登录中间件用 detail
+  const readResponse = async (res: Response): Promise<{ ok: boolean; data: any }> => {
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, data };
+  };
+  const responseError = (data: any, fallback: string): string => data?.error || data?.detail || fallback;
+
   const handleToggleVisibility = async (proj: Project) => {
     const nextIsPublic = proj.isPublic === false;
     try {
@@ -133,14 +154,16 @@ export default function AdminProjectsTab() {
         headers: { 'Content-Type': 'application/json', ...getAdminHeaders() },
         body: JSON.stringify({ action: 'set_visibility', isPublic: nextIsPublic }),
       });
-      if (res.ok) {
-        const data = await res.json();
+      const { ok, data } = await readResponse(res);
+      if (ok && data) {
         setProjects((prev) =>
           prev.map((p) =>
             p.id === proj.id ? { ...p, isPublic: data.isPublic, featured: data.featured } : p
           )
         );
         showMsg(data.isPublic ? '已调整为公开共享' : '已设为学生私有（广场不可见）');
+      } else {
+        showMsg(responseError(data, '调整共享权限失败'), 'error');
       }
     } catch {
       showMsg('调整共享权限失败', 'error');
@@ -155,12 +178,15 @@ export default function AdminProjectsTab() {
         method: 'DELETE',
         headers: getAdminHeaders(),
       });
-      if (res.ok) {
+      const { ok, data } = await readResponse(res);
+      if (ok) {
         setProjects((prev) => prev.filter((p) => p.id !== id));
         showMsg(`作品《${title}》已删除`);
         if (previewProject?.id === id) {
-          setPreviewProject(null);
+          closePreview();
         }
+      } else {
+        showMsg(responseError(data, '删除失败'), 'error');
       }
     } catch {
       showMsg('删除失败', 'error');
@@ -168,23 +194,34 @@ export default function AdminProjectsTab() {
   };
 
   const handleOpenPreview = async (proj: Project, initialTab: 'play' | 'prompts' = 'play') => {
+    const requestId = ++previewRequestRef.current;
     setPreviewProject(proj);
     setPreviewTab(initialTab);
+    // 先清空上一个作品的代码：详情取不到时，预览框里不能残留别的作品
+    setPreviewCode('');
+    setPreviewError('');
     setPreviewLoading(true);
 
     try {
       const res = await fetch(`/api/projects/${proj.id}`, {
         headers: getAdminHeaders(),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setPreviewCode(data.project?.code || '');
-        setPreviewProject(data.project);
+      const { ok, data } = await readResponse(res);
+      if (requestId !== previewRequestRef.current) return;
+      if (!ok || !data?.project) {
+        setPreviewError(responseError(data, '作品加载失败，可能已被删除'));
+        return;
       }
+      setPreviewCode(data.project.code || '');
+      setPreviewProject(data.project);
     } catch {
-      // Gracefully handle preview code loading failure
+      if (requestId === previewRequestRef.current) {
+        setPreviewError('网络连接异常，作品加载失败');
+      }
     } finally {
-      setPreviewLoading(false);
+      if (requestId === previewRequestRef.current) {
+        setPreviewLoading(false);
+      }
     }
   };
 
@@ -193,19 +230,19 @@ export default function AdminProjectsTab() {
       const res = await fetch(`/api/projects/${proj.id}`, {
         headers: getAdminHeaders(),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.project?.code) {
-          const blob = new Blob([data.project.code], { type: 'text/html;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${proj.author || '学生'}_${proj.title || '作品'}.html`;
-          a.click();
-          URL.revokeObjectURL(url);
-          showMsg('单文件 HTML 下载已触发');
-        }
+      const { ok, data } = await readResponse(res);
+      if (!ok || !data?.project?.code) {
+        showMsg(responseError(data, '下载失败'), 'error');
+        return;
       }
+      const blob = new Blob([data.project.code as string], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${proj.author || '学生'}_${proj.title || '作品'}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showMsg('单文件 HTML 下载已触发');
     } catch {
       showMsg('下载失败', 'error');
     }
@@ -217,7 +254,8 @@ export default function AdminProjectsTab() {
         headers: getAdminHeaders(),
       });
       if (!res.ok) {
-        showMsg('打包下载失败', 'error');
+        const data = await res.json().catch(() => null);
+        showMsg(responseError(data, '打包下载失败'), 'error');
         return;
       }
       const blob = await res.blob();
@@ -485,17 +523,20 @@ export default function AdminProjectsTab() {
                             <span>试玩</span>
                           </button>
 
-                          <button
-                            onClick={() => handleToggleVisibility(proj)}
-                            className={`p-1.5 rounded-lg border transition ${
-                              proj.isPublic === false
-                                ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                                : 'bg-slate-800 border-slate-700 text-emerald-400 hover:bg-slate-700'
-                            }`}
-                            title={proj.isPublic === false ? '当前学生私有，点击转为公开共享' : '当前公开共享，点击设为私有'}
-                          >
-                            {proj.isPublic === false ? <Lock className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
-                          </button>
+                          {/* 改共享与删除只有作者本人和超管可以做；其他人不显示按钮（服务端会 403） */}
+                          {proj.canManage && (
+                            <button
+                              onClick={() => handleToggleVisibility(proj)}
+                              className={`p-1.5 rounded-lg border transition ${
+                                proj.isPublic === false
+                                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                  : 'bg-slate-800 border-slate-700 text-emerald-400 hover:bg-slate-700'
+                              }`}
+                              title={proj.isPublic === false ? '当前学生私有，点击转为公开共享' : '当前公开共享，点击设为私有'}
+                            >
+                              {proj.isPublic === false ? <Lock className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
 
                           <button
                             onClick={() => handleToggleFeatured(proj.id, !!proj.featured)}
@@ -517,13 +558,15 @@ export default function AdminProjectsTab() {
                             <Download className="w-3.5 h-3.5" />
                           </button>
 
-                          <button
-                            onClick={() => handleDelete(proj.id, proj.title)}
-                            className="p-1.5 bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/30 rounded-lg text-slate-400 hover:text-rose-400 transition"
-                            title="删除作品"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {proj.canManage && (
+                            <button
+                              onClick={() => handleDelete(proj.id, proj.title)}
+                              className="p-1.5 bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/30 rounded-lg text-slate-400 hover:text-rose-400 transition"
+                              title="删除作品"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -566,7 +609,7 @@ export default function AdminProjectsTab() {
                   <span>下载源码</span>
                 </button>
                 <button
-                  onClick={() => setPreviewProject(null)}
+                  onClick={closePreview}
                   className="p-1.5 text-slate-400 hover:text-white rounded-lg transition"
                 >
                   <X className="w-5 h-5" />
@@ -610,6 +653,14 @@ export default function AdminProjectsTab() {
                   <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
                   <span className="text-xs">加载作品详情中...</span>
                 </div>
+              ) : previewError ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-300 space-y-2 p-6 text-center">
+                  <div className="w-10 h-10 rounded-xl bg-slate-800/70 flex items-center justify-center">
+                    <Lock className="w-5 h-5 text-amber-400" />
+                  </div>
+                  <p className="text-sm font-semibold text-slate-200">无法查看这个作品</p>
+                  <p className="text-xs opacity-80 max-w-md">{previewError}</p>
+                </div>
               ) : previewTab === 'prompts' ? (
                 <PromptProcessViewer
                   projectId={previewProject.id}
@@ -619,8 +670,10 @@ export default function AdminProjectsTab() {
                 />
               ) : (
                 <iframe
-                  srcDoc={previewCode}
-                  sandbox="allow-scripts allow-modals allow-pointer-lock allow-forms allow-same-origin"
+                  srcDoc={isolatedPreviewHtml}
+                  // 学生作品在隔离源里运行（不带 allow-same-origin），
+                  // 读不到教师/超管的登录会话与管理接口
+                  sandbox="allow-scripts allow-modals allow-pointer-lock allow-forms"
                   className="w-full h-full border-0"
                   title={previewProject.title}
                 />

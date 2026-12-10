@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   X,
   Search,
@@ -31,6 +31,7 @@ import {
   History,
 } from 'lucide-react';
 import { getAuthorCredentials } from '@/lib/author-client';
+import { buildIsolatedPreviewHtml } from '@/lib/preview-isolation';
 import type { ProjectPromptStep } from '@/lib/prompt-history';
 import PromptProcessViewer from '@/components/PromptProcessViewer';
 
@@ -39,7 +40,11 @@ export interface ProjectItem {
   title: string;
   description: string;
   author: string;
-  authorId: string;
+  // authorId 只下发给作者本人与超管（旧匿名作品的归属凭证），界面上判断归属一律用 isOwner
+  authorId?: string;
+  // 由服务端按登录身份算好：是不是我上传的、能不能改共享/删除
+  isOwner?: boolean;
+  canManage?: boolean;
   code?: string;
   codeLength?: number;
   hasCode?: boolean;
@@ -105,11 +110,29 @@ export default function ProjectGalleryModal({
   // Preview Modal state
   const [previewProject, setPreviewProject] = useState<ProjectItem | null>(null);
   const [previewCode, setPreviewCode] = useState<string>('');
+  const [previewError, setPreviewError] = useState('');
   const [loadingCode, setLoadingCode] = useState(false);
   const [previewTab, setPreviewTab] = useState<'play' | 'prompts'>('play');
   const [previewFullscreen, setPreviewFullscreen] = useState(false);
 
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
+  // 连续点开多个作品时只认最后一次请求的结果，避免旧作品的代码盖到新标题下
+  const previewRequestRef = useRef(0);
+  // 关闭预览时让在途的详情请求失效，否则响应回来后预览又会弹出来
+  const closePreview = () => {
+    previewRequestRef.current += 1;
+    setPreviewProject(null);
+  };
+
+  // 试玩预览在隔离源里运行（不带 allow-same-origin），这里补一份内存版本地存储兜底
+  const isolatedPreviewHtml = useMemo(() => buildIsolatedPreviewHtml(previewCode), [previewCode]);
+
+  // 服务端失败文案：业务接口用 error，登录中间件用 detail
+  const readResponse = async (res: Response): Promise<{ ok: boolean; data: any }> => {
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, data };
+  };
+  const responseError = (data: any, fallback: string): string => data?.error || data?.detail || fallback;
 
   const authHeaders = useCallback((): Record<string, string> => {
     const h: Record<string, string> = {};
@@ -187,8 +210,8 @@ export default function ProjectGalleryModal({
         },
         body: JSON.stringify({ action: 'set_visibility', isPublic: nextIsPublic }),
       });
-      if (res.ok) {
-        const data = await res.json();
+      const { ok, data } = await readResponse(res);
+      if (ok && data) {
         setProjects((prev) =>
           prev.map((p) =>
             p.id === proj.id
@@ -201,6 +224,8 @@ export default function ProjectGalleryModal({
             prev ? { ...prev, isPublic: data.isPublic, featured: data.featured } : prev
           );
         }
+      } else {
+        alert(responseError(data, '切换共享权限失败，请重试'));
       }
     } catch {
       alert('切换共享权限失败，请重试');
@@ -219,8 +244,11 @@ export default function ProjectGalleryModal({
       if (res.ok) {
         setProjects((prev) => prev.filter((p) => p.id !== projId));
         if (previewProject?.id === projId) {
-          setPreviewProject(null);
+          closePreview();
         }
+      } else {
+        const data = await res.json().catch(() => null);
+        alert(responseError(data, '删除失败，请重试'));
       }
     } catch {
       alert('删除失败，请重试');
@@ -228,71 +256,91 @@ export default function ProjectGalleryModal({
   };
 
   const handleOpenPreview = async (proj: ProjectItem, initialViewTab: 'play' | 'prompts' = 'play') => {
+    const requestId = ++previewRequestRef.current;
     setPreviewProject(proj);
     setPreviewTab(initialViewTab);
+    // 先清空上一个作品的代码：详情取不到时，预览框里不能残留别人作品的代码
+    setPreviewCode('');
+    setPreviewError('');
     setLoadingCode(true);
 
     try {
       const res = await fetch(`/api/projects/${proj.id}`, {
         headers: authHeaders(),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.project && data.project.code) {
-          setPreviewCode(data.project.code);
-          setPreviewProject(data.project);
-        }
+      const { ok, data } = await readResponse(res);
+      if (requestId !== previewRequestRef.current) return;
+      if (!ok || !data?.project) {
+        setPreviewError(responseError(data, '作品加载失败，可能已被作者设为私有或删除'));
+        return;
       }
+      setPreviewCode(data.project.code || '');
+      setPreviewProject(data.project);
     } catch {
-      // Gracefully handle preview load failure
+      if (requestId === previewRequestRef.current) {
+        setPreviewError('网络连接异常，作品加载失败，请稍后重试');
+      }
     } finally {
-      setLoadingCode(false);
+      if (requestId === previewRequestRef.current) {
+        setLoadingCode(false);
+      }
     }
   };
 
   const handleDownload = (e: React.MouseEvent, proj: ProjectItem) => {
     e.stopPropagation();
     fetch(`/api/projects/${proj.id}`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.project?.code) {
-          const blob = new Blob([data.project.code], { type: 'text/html;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${proj.title || 'vibe-project'}.html`;
-          a.click();
-          URL.revokeObjectURL(url);
+      .then(readResponse)
+      .then(({ ok, data }) => {
+        if (!ok || !data?.project?.code) {
+          alert(responseError(data, '下载失败，作品可能已被作者设为私有或删除'));
+          return;
         }
-      });
+        const blob = new Blob([data.project.code as string], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${proj.title || 'vibe-project'}.html`;
+        a.click();
+        URL.revokeObjectURL(url);
+      })
+      .catch(() => alert('下载失败，请重试'));
   };
 
   const handleLoadIntoWorkbench = (proj: ProjectItem) => {
     fetch(`/api/projects/${proj.id}`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.project) {
-          onLoadProject(data.project);
-          onClose();
+      .then(readResponse)
+      .then(({ ok, data }) => {
+        if (!ok || !data?.project) {
+          alert(responseError(data, '载入失败，作品可能已被作者设为私有或删除'));
+          return;
         }
-      });
+        onLoadProject(data.project);
+        onClose();
+      })
+      .catch(() => alert('载入失败，请重试'));
   };
 
   const handleRemix = (proj: ProjectItem) => {
     fetch(`/api/projects/${proj.id}`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.project && onRemixProject) {
+      .then(readResponse)
+      .then(({ ok, data }) => {
+        if (!ok || !data?.project) {
+          alert(responseError(data, '载入失败，作品可能已被作者设为私有或删除'));
+          return;
+        }
+        if (onRemixProject) {
           onRemixProject(data.project);
           onClose();
         }
-      });
+      })
+      .catch(() => alert('载入失败，请重试'));
   };
 
   const filteredProjects = projects.filter((p) => {
     if (activeTab === 'all' && p.isPublic === false) return false;
     if (activeTab === 'featured' && (!p.featured || p.isPublic === false)) return false;
-    if (activeTab === 'my' && p.authorId !== currentAuthorId) return false;
+    if (activeTab === 'my' && !p.isOwner) return false;
 
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase().trim();
@@ -304,7 +352,7 @@ export default function ProjectGalleryModal({
   });
 
   const publicCount = projects.filter((p) => p.isPublic !== false).length;
-  const myCount = projects.filter((p) => p.authorId === currentAuthorId).length;
+  const myCount = projects.filter((p) => p.isOwner).length;
 
   const isDark = theme === 'dark';
 
@@ -532,7 +580,8 @@ export default function ProjectGalleryModal({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredProjects.map((proj) => {
-                const isMyOwn = proj.authorId === currentAuthorId;
+                const isMyOwn = proj.isOwner === true;
+                const canManage = proj.canManage === true;
                 const isLiked = likedMap[proj.id];
 
                 return (
@@ -633,7 +682,7 @@ export default function ProjectGalleryModal({
 
                       {/* Quick Buttons */}
                       <div className="flex items-center space-x-1">
-                        {isMyOwn && (
+                        {canManage && (
                           <>
                             <button
                               onClick={(e) => handleToggleVisibility(e, proj)}
@@ -650,7 +699,7 @@ export default function ProjectGalleryModal({
                             <button
                               onClick={(e) => handleDelete(e, proj.id)}
                               className="p-1.5 text-slate-400 hover:text-rose-400 transition"
-                              title="删除我的作品"
+                              title={isMyOwn ? '删除我的作品' : '删除作品'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -727,7 +776,7 @@ export default function ProjectGalleryModal({
                 </div>
 
                 <div className="flex items-center space-x-2">
-                  {previewProject.authorId === currentAuthorId && (
+                  {previewProject.canManage && (
                     <button
                       onClick={(e) => handleToggleVisibility(e, previewProject)}
                       className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center space-x-1 transition ${
@@ -768,7 +817,7 @@ export default function ProjectGalleryModal({
                   </button>
 
                   <button
-                    onClick={() => setPreviewProject(null)}
+                    onClick={closePreview}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
                   >
                     <X className="w-5 h-5" />
@@ -834,6 +883,14 @@ export default function ProjectGalleryModal({
                     <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
                     <p className="text-xs">加载作品详情中...</p>
                   </div>
+                ) : previewError ? (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-300 space-y-2 p-6 text-center">
+                    <div className="w-10 h-10 rounded-xl bg-slate-800/70 flex items-center justify-center">
+                      <Lock className="w-5 h-5 text-amber-400" />
+                    </div>
+                    <p className="text-sm font-semibold text-slate-200">无法查看这个作品</p>
+                    <p className="text-xs opacity-80 max-w-md">{previewError}</p>
+                  </div>
                 ) : previewTab === 'prompts' ? (
                   <PromptProcessViewer
                     projectId={previewProject.id}
@@ -844,7 +901,7 @@ export default function ProjectGalleryModal({
                       onUsePrompt
                         ? (promptText) => {
                             onUsePrompt(promptText);
-                            setPreviewProject(null);
+                            closePreview();
                             onClose();
                           }
                         : undefined
@@ -853,8 +910,10 @@ export default function ProjectGalleryModal({
                 ) : (
                   <iframe
                     ref={previewIframeRef}
-                    srcDoc={previewCode}
-                    sandbox="allow-scripts allow-modals allow-pointer-lock allow-forms allow-same-origin"
+                    srcDoc={isolatedPreviewHtml}
+                    // 作品来自其他同学：不给 allow-same-origin，让它在隔离源里运行，
+                    // 读不到登录会话与主页面（旧作品的本地存储由注入的内存兜底承接）
+                    sandbox="allow-scripts allow-modals allow-pointer-lock allow-forms"
                     className="w-full h-full border-0 bg-transparent"
                     title={previewProject.title}
                   />

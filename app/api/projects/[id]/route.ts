@@ -7,7 +7,7 @@ import {
   setProjectVisibility,
   canViewProject,
   canManageProject,
-  sanitizeProjectForClient,
+  presentProjectForViewer,
 } from '@/lib/projects';
 import { getProjectContext } from '@/lib/project-auth';
 
@@ -33,13 +33,17 @@ export async function GET(
     }
 
     const views = incrementProjectViews(id);
-    return NextResponse.json({
-      success: true,
-      project: {
-        ...sanitizeProjectForClient(project),
-        views: views || (project.views || 0) + 1,
+    // 详情含源码且权限标记因登录者而异，禁止任何缓存
+    return NextResponse.json(
+      {
+        success: true,
+        project: {
+          ...presentProjectForViewer(project, ctx),
+          views: views || (project.views || 0) + 1,
+        },
       },
-    });
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err?.message || 'Server error' }, { status: 500 });
   }
@@ -111,7 +115,7 @@ export async function PATCH(
         success: true,
         isPublic: updated.isPublic !== false,
         featured: !!updated.featured,
-        project: sanitizeProjectForClient(updated),
+        project: presentProjectForViewer(updated, ctx),
       });
     }
 

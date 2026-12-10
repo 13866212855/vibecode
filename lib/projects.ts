@@ -34,6 +34,8 @@ const screenshotsBaseDir = path.resolve(dataDir, 'project-screenshots');
 
 const MAX_PROMPT_STEPS = 30;
 const MAX_SCREENSHOT_BYTES = 750 * 1024;
+// 示范作品（下方 SEED_PROJECTS）的 authorId 都以此开头；它们不属于任何学生，不能被认领
+const SEED_AUTHOR_ID_PREFIX = 'system_seed_';
 
 // Initial seed projects so the gallery is never empty and demonstrates high-quality works immediately
 const SEED_PROJECTS: StudentProject[] = [
@@ -428,22 +430,33 @@ export function verifyProjectOwner(
 }
 
 export function canViewProject(project: StudentProject, ctx: ProjectAuthContext): boolean {
+  // 没有有效会话（成员被停用或被平台删除后残留的请求）一律不可见
+  if (!ctx.memberId) return false;
   if (ctx.isSuperadmin) return true;
+  if (isProjectOwner(project, ctx)) return true; // 本人作品：公开、私有都可见
+  if (project.isPublic !== false) return true; // 公开共享：所有已登录成员可见
+  return ctx.isAdmin && teacherCanViewProject(ctx, project); // 私有：仅带班教师可见
+}
+
+export function isProjectOwner(project: StudentProject, ctx: ProjectAuthContext): boolean {
+  if (!ctx.memberId) return false;
+  // 示范作品不属于任何学生：谁都不能凭浏览器编号把自己当成它们的作者
+  if (isSeedProject(project)) return false;
   if (project.memberId || project.classId) {
-    if (ctx.memberId && project.memberId === ctx.memberId) return true;
-    if (ctx.isAdmin && teacherCanViewProject(ctx, project)) return true;
-    return false;
+    return Boolean(project.memberId && project.memberId === ctx.memberId);
   }
-  if (project.isPublic !== false) return true;
+  // 尚未认领的旧匿名作品：凭原浏览器凭证识别
   return verifyProjectOwner(project, ctx.authorId, ctx.ownerSecret);
 }
 
 export function canManageProject(project: StudentProject, ctx: ProjectAuthContext): boolean {
+  if (!ctx.memberId) return false;
   if (ctx.isSuperadmin) return true;
-  if (project.memberId || project.classId) {
-    return Boolean(ctx.memberId && project.memberId === ctx.memberId);
-  }
-  return verifyProjectOwner(project, ctx.authorId, ctx.ownerSecret);
+  return isProjectOwner(project, ctx);
+}
+
+export function isSeedProject(project: Pick<StudentProject, 'authorId'>): boolean {
+  return typeof project.authorId === 'string' && project.authorId.startsWith(SEED_AUTHOR_ID_PREFIX);
 }
 
 export function claimProjectsForMember(input: {
@@ -458,6 +471,7 @@ export function claimProjectsForMember(input: {
   let claimed = 0;
   for (const project of projects) {
     if (project.memberId || project.authorId !== authorId) continue;
+    if (isSeedProject(project)) continue;
     if (project.ownerSecretHash && (!ownerSecret || hashOwnerSecret(ownerSecret) !== project.ownerSecretHash)) {
       continue;
     }
@@ -470,11 +484,23 @@ export function claimProjectsForMember(input: {
   return claimed;
 }
 
-export function sanitizeProjectForClient(project: StudentProject): Omit<StudentProject, 'ownerSecretHash'> & { isPublic: boolean } {
-  const { ownerSecretHash: _ignored, ...rest } = project;
+export type ProjectForViewer = Omit<StudentProject, 'ownerSecretHash' | 'authorId'> & {
+  // authorId 是旧匿名作品的归属凭证之一，只下发给作者本人与超管，避免被他人拿去冒认
+  authorId?: string;
+  isPublic: boolean;
+  isOwner: boolean;
+  canManage: boolean;
+};
+
+export function presentProjectForViewer(project: StudentProject, ctx: ProjectAuthContext): ProjectForViewer {
+  const { ownerSecretHash: _ignored, authorId, ...rest } = project;
+  const isOwner = isProjectOwner(project, ctx);
   return {
     ...rest,
+    ...(isOwner || ctx.isSuperadmin ? { authorId } : {}),
     isPublic: project.isPublic !== false,
+    isOwner,
+    canManage: canManageProject(project, ctx),
   };
 }
 

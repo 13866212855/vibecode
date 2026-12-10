@@ -1,20 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
 import JSZip from 'jszip';
-import { getAllProjects, readProjectScreenshotFile } from '@/lib/projects';
-import { getSession } from '@/lib/session';
+import { getAllProjects, readProjectScreenshotFile, canViewProject } from '@/lib/projects';
+import { getProjectContext, teacherCanViewProject } from '@/lib/project-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const session = await getSession(req);
-    const isAdmin = session?.role === 'superadmin';
-    const includePrivate = req.nextUrl.searchParams.get('includePrivate') === 'true';
+    const ctx = await getProjectContext(req);
+    // 后台「一键打包下载全班作品」按钮带的参数：教师取本班全部（含私有），超管取全部
+    const classScope = req.nextUrl.searchParams.get('includePrivate') === 'true';
+    if (classScope && ctx.isAdmin && !ctx.isSuperadmin && ctx.classIds.length === 0) {
+      return NextResponse.json(
+        { success: false, error: '当前账号没有带班，没有可打包的班级作品' },
+        { status: 400 }
+      );
+    }
 
-    // Only authenticated admin explicitly requesting includePrivate receives non-shared works
+    // 与作品广场同一套可见规则，避免学生绕过广场批量拿走他人作品
     const projects = getAllProjects().filter((p) => {
-      if (isAdmin && includePrivate) return true;
-      return p.isPublic !== false;
+      if (!canViewProject(p, ctx)) return false;
+      if (classScope && ctx.isAdmin && !ctx.isSuperadmin) return teacherCanViewProject(ctx, p);
+      return true;
     });
 
     const zip = new JSZip();
